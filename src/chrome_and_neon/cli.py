@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 import typer
 
@@ -21,11 +22,69 @@ def default(ctx: typer.Context) -> None:
 
 @app.command()
 def ingest(
-    pdf: str,
-    book: str = typer.Option(..., help="Label preserved in chunk metadata."),
+    pdf: Path = typer.Argument(
+        ...,
+        help="Path to the rulebook PDF.",
+        exists=True,
+        file_okay=True,
+        dir_okay=False,
+    ),
+    book: str = typer.Option(
+        ..., help='Label preserved in chunk metadata (e.g. "Cyberpunk RED Core").'
+    ),
+    type: str = typer.Option(
+        ...,
+        "--type",
+        help="Chunk type — one of: rules, lore, adventure, npc_dossier, solo_rules.",
+    ),
+    replace: bool = typer.Option(
+        False,
+        "--replace",
+        help="Delete all existing chunks for this book before ingesting.",
+    ),
 ) -> None:
-    """Ingest a rulebook PDF into the RAG store. (Stub — implemented in M4.)"""
-    typer.echo(f"[M4 stub] would ingest {pdf!r} as {book!r}")
+    """Ingest a rulebook PDF into the RAG store."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.rag.ingest import ingest_pdf
+    from chrome_and_neon.rag.store import RulebookStore
+
+    valid_types = {"rules", "lore", "adventure", "npc_dossier", "solo_rules"}
+    if type not in valid_types:
+        typer.secho(
+            f"Invalid --type {type!r}. Must be one of: {', '.join(sorted(valid_types))}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    emb_cfg = settings.models.embedder
+    embedder = OllamaEmbedder(
+        base_url=emb_cfg.base_url,
+        model=emb_cfg.model,
+        dim=emb_cfg.dim,
+        batch_size=emb_cfg.batch_size,
+        api_key=emb_cfg.api_key,
+    )
+    store = RulebookStore.open(settings.env.chrome_neon_data_dir)
+    report = ingest_pdf(
+        pdf_path=pdf,
+        book=book,
+        chunk_type=type,  # type: ignore[arg-type]  # validated above
+        embedder=embedder,
+        store=store,
+        replace=replace,
+    )
+    typer.echo(
+        f"Ingested {report.chunks_upserted} chunks from {report.book} "
+        f"({report.pages} pages) in {report.elapsed_s:.1f}s"
+    )
 
 
 @app.command("new-campaign")
