@@ -18,8 +18,11 @@ from chrome_and_neon.state import models  # noqa: F401 — register tables with 
 __all__ = [
     "campaign_db_path",
     "campaign_dir",
+    "clear_active_slug",
+    "get_active_slug",
     "init_db",
     "open_engine",
+    "set_active_slug",
 ]
 
 
@@ -60,3 +63,29 @@ def init_db(engine: Engine) -> None:
                 "ON scene(session_id) WHERE ended_at IS NULL"
             )
         )
+
+
+def _active_pointer_path(data_dir: Path) -> Path:
+    return data_dir / "campaigns" / ".active"
+
+
+def get_active_slug(data_dir: Path) -> str | None:
+    """Read the current active campaign slug, or None if no pointer is set."""
+    p = _active_pointer_path(data_dir)
+    if not p.exists():
+        return None
+    text_ = p.read_text(encoding="utf-8").strip()
+    return text_ or None
+
+
+def set_active_slug(data_dir: Path, slug: str) -> None:
+    """Write/overwrite the active campaign pointer."""
+    p = _active_pointer_path(data_dir)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(slug, encoding="utf-8")
+
+
+def clear_active_slug(data_dir: Path) -> None:
+    """Remove the active pointer. No-op if missing."""
+    p = _active_pointer_path(data_dir)
+    p.unlink(missing_ok=True)

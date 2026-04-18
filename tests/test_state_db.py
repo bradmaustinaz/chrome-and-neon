@@ -79,3 +79,43 @@ def test_open_session_partial_unique_index(tmp_path: Path) -> None:
         db.add(Session(campaign_id=c.id))
         db.commit()  # should succeed
     engine.dispose()
+
+
+from chrome_and_neon.state.db import (
+    clear_active_slug,
+    get_active_slug,
+    set_active_slug,
+)
+
+
+class TestActiveSlugPointer:
+    def test_get_returns_none_when_missing(self, tmp_path: Path) -> None:
+        assert get_active_slug(tmp_path) is None
+
+    def test_set_then_get_roundtrips(self, tmp_path: Path) -> None:
+        set_active_slug(tmp_path, "neon-dreams")
+        assert get_active_slug(tmp_path) == "neon-dreams"
+
+    def test_set_overwrites(self, tmp_path: Path) -> None:
+        set_active_slug(tmp_path, "first")
+        set_active_slug(tmp_path, "second")
+        assert get_active_slug(tmp_path) == "second"
+
+    def test_clear_removes_pointer(self, tmp_path: Path) -> None:
+        set_active_slug(tmp_path, "neon-dreams")
+        clear_active_slug(tmp_path)
+        assert get_active_slug(tmp_path) is None
+
+    def test_clear_is_idempotent(self, tmp_path: Path) -> None:
+        clear_active_slug(tmp_path)  # no-op when missing
+        clear_active_slug(tmp_path)  # still no-op
+
+    def test_strips_whitespace_on_read(self, tmp_path: Path) -> None:
+        (tmp_path / "campaigns").mkdir()
+        (tmp_path / "campaigns" / ".active").write_text("  neon-dreams\n", encoding="utf-8")
+        assert get_active_slug(tmp_path) == "neon-dreams"
+
+    def test_empty_file_reads_as_none(self, tmp_path: Path) -> None:
+        (tmp_path / "campaigns").mkdir()
+        (tmp_path / "campaigns" / ".active").write_text("", encoding="utf-8")
+        assert get_active_slug(tmp_path) is None
