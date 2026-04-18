@@ -10,8 +10,11 @@ from sqlmodel import Session as SASession
 
 from chrome_and_neon.state.db import (
     campaign_db_path,
+    clear_active_slug,
+    get_active_slug,
     init_db,
     open_engine,
+    set_active_slug,
 )
 
 
@@ -79,13 +82,6 @@ def test_open_session_partial_unique_index(tmp_path: Path) -> None:
         db.add(Session(campaign_id=c.id))
         db.commit()  # should succeed
     engine.dispose()
-
-
-from chrome_and_neon.state.db import (
-    clear_active_slug,
-    get_active_slug,
-    set_active_slug,
-)
 
 
 class TestActiveSlugPointer:
