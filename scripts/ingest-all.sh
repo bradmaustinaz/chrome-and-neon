@@ -11,16 +11,19 @@ cd "$HOME/chrome-and-neon"
 source .venv/bin/activate
 
 # pipe-delimited: pdf_filename|book_label|chunk_type
-# ordered smallest-first by file size
-JOBS='RTG-CPR-Cyberchairv1.1.pdf|Cyberchair|rules
-RTG-CPR-ElflinesOnline.pdf|Elflines Online|adventure
+# Order: smallest first for breadth, BUT Cyberchair moved to LAST because the
+# very first GPU call in a fresh ROCm session tends to segfault in
+# libamdhip64.so (first-run init bug on WSL). Running a "real" book first
+# warms up ROCm and lets Cyberchair ingest cleanly afterwards.
+JOBS='RTG-CPR-ElflinesOnline.pdf|Elflines Online|adventure
 RTG-CPR-ElflinesOnlineEP1.pdf|Elflines Online Ep1|adventure
 RTG-CPR-RedChromeCargo-RED.pdf|Red Chrome Cargo|adventure
 RTG-CPRed-SingleShotPackv1.1.pdf|Single Shot Pack|adventure
 RTG-CPR-SinglePlayerModev1_0.pdf|Single Player Mode|solo_rules
 RTG-CPR-HardenedMooks.pdf|Hardened Mooks|npc_dossier
 RTG-CPR-CyberpunkRedCore-Digitalv1.25.pdf|Cyberpunk RED Core|rules
-RTG-CPR-Night_City_2045-150dpi.pdf|Night City 2045|lore'
+RTG-CPR-Night_City_2045-150dpi.pdf|Night City 2045|lore
+RTG-CPR-Cyberchairv1.1.pdf|Cyberchair|rules'
 
 echo "=== ingest-all started at $(date -Iseconds) ==="
 echo ""
