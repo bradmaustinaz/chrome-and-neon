@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
 from datetime import UTC, datetime
+
+import pytest
 
 from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, slugify
 
