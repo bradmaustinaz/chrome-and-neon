@@ -14,6 +14,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 
+from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 __all__ = [
@@ -87,6 +88,7 @@ class Turn(SQLModel, table=True):
     """One DM narration + the player input (if any) that preceded it."""
 
     __tablename__ = "turn"
+    __table_args__ = (UniqueConstraint("scene_id", "ordinal", name="uq_turn_scene_ordinal"),)
 
     id: int | None = Field(default=None, primary_key=True)
     scene_id: int = Field(foreign_key="scene.id", index=True)

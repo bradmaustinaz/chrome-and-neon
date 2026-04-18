@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 from sqlalchemy import Engine, func
+from sqlalchemy.exc import OperationalError
 from sqlmodel import Session as SASession
 from sqlmodel import select
 
@@ -88,6 +89,9 @@ def list_campaigns(data_dir: Path) -> list[CampaignInfo]:
                 row = db.exec(select(Campaign)).first()
             if row is not None:
                 infos.append(CampaignInfo(slug=row.slug, name=row.name))
+        except OperationalError:
+            # Not a chrome-and-neon DB (schema missing / unreadable) — skip.
+            continue
         finally:
             engine.dispose()
     return infos
@@ -158,7 +162,7 @@ def record_turn(
         max_ord = db.exec(
             select(func.coalesce(func.max(Turn.ordinal), 0)).where(Turn.scene_id == scene_id)
         ).one()
-        next_ord = int(max_ord) + 1 if not isinstance(max_ord, tuple) else int(max_ord[0]) + 1
+        next_ord = int(max_ord) + 1
 
         turn = Turn(
             scene_id=scene_id,
