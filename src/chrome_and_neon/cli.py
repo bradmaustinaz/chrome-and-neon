@@ -7,6 +7,16 @@ from pathlib import Path
 
 import typer
 
+# Windows terminals default stdout/stderr to the ANSI codepage (e.g. cp1252),
+# which crashes when rulebook PDFs surface glyphs outside that range (▶, “, —,
+# …). Force UTF-8 with `errors="replace"` so the CLI degrades gracefully on
+# junk characters instead of raising UnicodeEncodeError mid-output.
+if sys.platform == "win32":
+    for _stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(_stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
 app = typer.Typer(
     name="chrome-and-neon",
     help="Single-player Cyberpunk RED TRPG engine.",
