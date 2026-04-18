@@ -10,6 +10,28 @@ cd "$HOME/chrome-and-neon"
 # activate AFTER fixing PATH so the venv's bin dir ends up prepended (not overwritten)
 source .venv/bin/activate
 
+# Pre-flight: report GPU state, then do a tiny torch warmup so the segfault-on-
+# first-ROCm-call lands here (as "warmup failed") rather than killing the first
+# real book mid-ingest.
+echo "=== pre-flight GPU check ==="
+python -c "
+import torch
+print(f'cuda: {torch.cuda.is_available()}')
+if torch.cuda.is_available():
+    print(f'device: {torch.cuda.get_device_name(0)}')
+    # warmup
+    try:
+        x = torch.randn(256, 256, device='cuda')
+        y = (x @ x).sum().item()
+        print(f'warmup matmul OK, sum={y:.2f}')
+    except Exception as e:
+        print(f'WARMUP FAILED: {e}')
+else:
+    print('WARNING: ingest will run on CPU (much slower)')
+" 2>&1
+echo "=== /pre-flight ==="
+echo ""
+
 # pipe-delimited: pdf_filename|book_label|chunk_type
 # Order: smallest first for breadth, BUT Cyberchair moved to LAST because the
 # very first GPU call in a fresh ROCm session tends to segfault in
