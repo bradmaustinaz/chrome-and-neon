@@ -4,6 +4,8 @@
 set -u
 # Clean inherited PATH (Windows paths w/ spaces leak in via WSL interop)
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/.local/bin"
+# ROCm-on-WSL needs this to discover the GPU through librocdxg (the DXG bridge)
+export HSA_ENABLE_DXG_DETECTION=1
 cd "$HOME/chrome-and-neon"
 # activate AFTER fixing PATH so the venv's bin dir ends up prepended (not overwritten)
 source .venv/bin/activate

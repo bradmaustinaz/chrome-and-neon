@@ -1,114 +1,158 @@
 # WSL2 + ROCm setup for marker-pdf GPU acceleration
 
-This doc captures the state left after the 2026-04-18 autonomous setup session.
+End-to-end procedure for running marker on an AMD Radeon RX 7900 XTX via WSL2.
+Tested 2026-04-18 on Windows 11 + Adrenalin 26.2.2 + ROCm 7.2.2 + librocdxg 1.1.1.
 
-## TL;DR
+## TL;DR — the three parts you need
 
-| Piece | State |
-|---|---|
-| WSL2 Ubuntu 24.04 | Installed |
-| Dev user `bradley` with passwordless sudo | Created |
-| ROCm 7.2.2 userspace at `/opt/rocm-7.2.2` | Installed |
-| AMD `torch==2.10.0+rocm7.2.2` WSL wheel | Installed |
-| Project cloned at `~/chrome-and-neon` (in WSL) | Done |
-| Project deps (marker, chroma, pydantic, …) installed | Done |
-| `uv run chrome-and-neon --help` works in WSL | Yes |
-| **`torch.cuda.is_available()`** | **False — blocked** |
+1. **Windows driver:** Adrenalin 26.2.2 (not the latest 26.3.1 — stick with the doc-validated version).
+2. **WSL Ubuntu + ROCm userspace + AMD torch wheel** (automatable; done in this repo's setup).
+3. **`librocdxg`** — AMD's open-source DXG bridge, built from source inside WSL. *This is the piece most guides skip.*
 
-**Blocker:** `rocminfo` reports `WSL environment detected` → `hsa_init Failed, possibly no supported GPU devices`. `/dev/dxg` is present and `libdxcore.so` is loaded, but `/usr/lib/wsl/drivers/` contains AMD *audio* drivers (`amdafd`, `amdfdans`) and **not** the AMD graphics/compute driver (`amdkmdag`, `amdxc64`). Windows isn't registering GPU compute with WSL.
+After all three, set `HSA_ENABLE_DXG_DETECTION=1` and `torch.cuda.is_available()` returns True.
 
-## The one Windows-side fix you need
+---
 
-Your Windows Adrenalin driver needs to be a version that ships the **ROCm-on-WSL compute driver**. Historically:
+## Part 1 — Windows side
 
-- Base Adrenalin (Home Edition) → desktop GPU works; **no WSL ROCm**
-- "AMD Software: Radeon PRO Edition" or the *AMD ROCm for Windows / WSL* installer → includes the WSL ROCm compute shim
+1. Download **AMD Software: Adrenalin Edition 26.2.2 for WSL2** from the release notes page:
+   https://www.amd.com/en/resources/support-articles/release-notes/RN-RAD-WIN-26-2-2.html
+2. Install it (this is a standard Adrenalin driver, not a separate ROCm installer — AMD bundles the WSL support into this specific build).
+3. **Reboot Windows.** WSL only picks up the new driver bits at Windows boot, not at `wsl --shutdown`.
 
-**Option 1 — Latest Adrenalin with ROCm for WSL (preferred):**
-1. Visit https://www.amd.com/en/support/download/drivers.html → pick RX 7900 XTX
-2. Download the *latest* Adrenalin (25.x series should include WSL ROCm; verify the release notes explicitly say "ROCm on WSL")
-3. Install. Reboot.
+Verify: `powershell.exe -Command "Get-WmiObject Win32_VideoController | Select Name, DriverVersion"` should show DriverVersion starting with `32.0.23027` (the 26.2.2 build).
 
-**Option 2 — AMD's dedicated "ROCm for Radeon WSL" installer:**
-1. Check https://rocm.docs.amd.com/projects/radeon/en/latest/docs/install/wsl/install-radeon.html for the current Windows-side installer download link
-2. Run it. This specifically adds the WSL compute driver alongside regular Adrenalin.
+---
 
-After the driver change + reboot, re-verify:
+## Part 2 — WSL Ubuntu + ROCm
 
-```bash
-# From Windows bash (or inside WSL)
-wsl.exe -d Ubuntu-24.04 -- /opt/rocm/bin/rocminfo | head -20
+Inside an Ubuntu 24.04 WSL distro (create via `wsl --install Ubuntu-24.04 --no-launch`; create a user with `useradd -m -s /bin/bash -G sudo <name>`):
+
+### 2a. Enable WSL2 mirrored networking
+
+So WSL can reach Windows Ollama on `localhost:11434`. Put this in `%USERPROFILE%\.wslconfig`:
+
+```ini
+[wsl2]
+networkingMode=mirrored
 ```
 
-Expected on success: rocminfo prints an `Agent 2:` block with `gfx1100` (the 7900 XTX identifier).
+Then `wsl --shutdown` and relaunch.
 
-## How to actually run ingest in WSL (once GPU works)
+### 2b. Install ROCm 7.2.2 userspace
 
 ```bash
-# Enter the Ubuntu shell
-wsl -d Ubuntu-24.04
+sudo mkdir -p /etc/apt/keyrings
+wget -qO - https://repo.radeon.com/rocm/rocm.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/rocm.gpg
+echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.2 noble main' | sudo tee /etc/apt/sources.list.d/rocm.list
+sudo apt-get update
+sudo apt-get install -y rocm-libs rocm-utils cmake build-essential
+echo '/opt/rocm/lib' | sudo tee /etc/ld.so.conf.d/rocm.conf
+sudo ldconfig
+```
 
-# Inside Ubuntu
+### 2c. Install AMD's ROCm-for-WSL torch wheels
+
+```bash
+# Create venv, e.g. with uv
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install \
+    'https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.2/torch-2.10.0%2Brocm7.2.2.lw.git40d237bf-cp312-cp312-linux_x86_64.whl' \
+    'https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.2/triton-3.6.0%2Brocm7.2.2.git4ed88892-cp312-cp312-linux_x86_64.whl' \
+    'https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.2/torchvision-0.25.0%2Brocm7.2.2.git82df5f59-cp312-cp312-linux_x86_64.whl'
+```
+
+---
+
+## Part 3 — `librocdxg` (the missing piece most guides skip)
+
+Without this, `torch.cuda.is_available()` returns `False` even with all the above done. It's a user-mode translation layer between ROCm's HSA runtime and Windows' DXG kernel. AMD ships it as source-only at https://github.com/ROCm/librocdxg — you compile it locally against the Windows SDK headers.
+
+### 3a. Prereqs
+
+- Windows SDK must be installed on Windows at `C:\Program Files (x86)\Windows Kits\10\Include\10.0.26100.0\` (install via Visual Studio Installer → "Desktop development with C++" workload, or standalone from Microsoft).
+
+### 3b. Build
+
+```bash
+git clone https://github.com/ROCm/librocdxg.git ~/librocdxg
+cd ~/librocdxg
+
+# AMD's quickstart only lists ${win_sdk}/shared as the include path, but the code
+# also needs ntstatus.h which lives in /um. Pass both via CMake list syntax
+# (pointed at a no-spaces symlink to the Windows SDK, since spaces trip CMake).
+sudo ln -sf '/mnt/c/Program Files (x86)/Windows Kits' /tmp/winkits
+
+mkdir -p build && cd build
+cmake .. "-DWIN_SDK=/tmp/winkits/10/Include/10.0.26100.0/shared;/tmp/winkits/10/Include/10.0.26100.0/um"
+make -j4
+sudo make install
+sudo ldconfig
+```
+
+Verify: `ldconfig -p | grep rocdxg` should show `librocdxg.so` and `librocdxg.so.1` under `/opt/rocm/lib/`.
+
+### 3c. Enable the DXG detection path at runtime
+
+```bash
+# One-time in .bashrc:
+echo 'export HSA_ENABLE_DXG_DETECTION=1' >> ~/.bashrc
+source ~/.bashrc
+```
+
+Or set it inline: `HSA_ENABLE_DXG_DETECTION=1 rocminfo | head -20`.
+
+---
+
+## Verify
+
+```bash
+/opt/rocm/bin/rocminfo | head -40
+```
+
+Expected: an `Agent 2:` block listing your GPU (for 7900 XTX: `Name: AMD Radeon RX 7900 XTX`, ISA: `gfx1100`, ~24 GB memory).
+
+```bash
+source ~/chrome-and-neon/.venv/bin/activate
+python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "")'
+```
+
+Expected: `True AMD Radeon RX 7900 XTX`.
+
+---
+
+## Running ingest
+
+```bash
+wsl -d Ubuntu-24.04
 cd ~/chrome-and-neon
 source .venv/bin/activate
 
-# The rulebooks dir is symlinked to /mnt/e/Claude\ Code/chrome-and-neon/data/rulebooks
-# so you don't need to copy PDFs
-ls data/rulebooks/
+# One book:
+chrome-and-neon ingest data/rulebooks/RTG-CPR-CoreBookErratav1.25.pdf \
+    --book "CP RED Errata" --type rules
 
-# Quick GPU check
-python -c 'import torch; print(torch.cuda.is_available(), torch.cuda.device_count())'
-
-# Ingest
-chrome-and-neon ingest data/rulebooks/RTG-CPR-HardenedMooks.pdf \
-    --book "Hardened Mooks" --type npc_dossier
+# Full library (bulk script committed under scripts/):
+bash ~/chrome-and-neon/ingest-all.sh
 ```
 
-## Layout decisions made
+## Known flakiness
 
-- **Symlinked rulebooks** (`~/chrome-and-neon/data/rulebooks -> /mnt/e/...`) so PDFs aren't duplicated between Windows and WSL.
-- **Native Linux Chroma dir** at `~/chrome-and-neon/data/chroma/` (not on `/mnt/e`) because WSL's /mnt/e I/O is slow for SQLite. After a full ingest, you can rsync it back if you want the chroma index visible from Windows, or just always run rag-query from inside WSL.
-- **Separate venv** at `~/chrome-and-neon/.venv/`. The Windows side has its own `.venv` at `E:\Claude Code\chrome-and-neon\.venv\`. They don't collide because one is Linux and the other is Windows. Both reference the same source tree (the WSL one is a `git clone` of the Windows repo, so pulling/pushing from either side keeps them in sync).
-- **No `.env` in WSL yet.** When you first use embedder or narrate, copy over your `OPENROUTER_API_KEY`:
+- **First GPU call sometimes segfaults in `libamdhip64.so`** (ROCm runtime first-run init). Observed on Cyberchair as the very first book in a fresh ingest-all run; subsequent books run fine. Workaround: re-run the failing book with `--replace` afterwards, or do one throwaway `python -c 'import torch; torch.cuda.synchronize()'` before the real ingest starts.
+- **dmesg will show `misc dxg: dxgk: dxgkio_query_adapter_info: Ioctl failed: -22`** during librocdxg probing. These are benign — normal WSL DXG driver probing.
+
+## Layout conventions
+
+- **Rulebooks** are symlinked from `/mnt/e/Claude\ Code/chrome-and-neon/data/rulebooks` to the Linux-side project dir so PDFs aren't duplicated.
+- **Chroma DB** lives native in Linux (`~/chrome-and-neon/data/chroma/`) — the Windows-side data/chroma gets ignored in git. If you want queries from Windows too, rsync the Linux chroma dir over. Or just run queries from WSL.
+- **`.env` must be copied** from the Windows project dir to the WSL one for narrate/chat commands:
   ```bash
   cp /mnt/e/Claude\ Code/chrome-and-neon/.env ~/chrome-and-neon/.env
   ```
 
-## What marker actually installed
+## Fallback paths
 
-- AMD ROCm torch wheels from `https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.2/`:
-  - `torch==2.10.0+rocm7.2.2.lw.git40d237bf` (matches marker's pin)
-  - `torchvision==0.25.0+rocm7.2.2.git82df5f59`
-  - `triton==3.6.0+rocm7.2.2.git4ed88892`
-- ROCm 7.2.2 from `https://repo.radeon.com/rocm/apt/7.2.2` (apt repo):
-  - `rocm-libs`, `rocm-utils`, `rocm-core`, `rocm-cmake`, `rocm-smi-lib`, `rocminfo`
-- `/etc/ld.so.conf.d/rocm.conf` → adds `/opt/rocm/lib` to the dynamic linker path
-
-Total ROCm install: **~15 GB** (in `/opt/rocm-7.2.2/` and the `.venv/lib/python3.12/site-packages/torch/` dir).
-
-## Fallback paths if the driver fix doesn't pan out
-
-1. **Cloud GPU rental (runpod / vast.ai / lambda labs)** — rent a 3090/4090 for ~$0.50/hr, ssh in, `rsync` PDFs, run ingest, `rsync` `data/chroma/` back. One-time setup ~30 min, per-book ingest ~1-5 min on cloud GPU. Total cost for the full library: under $5.
-2. **Accept CPU ingest over a weekend** — marker on CPU is ~3.5 min/page → 27 hours for Core Rulebook. Run unattended, it eventually finishes.
-3. **Dual-boot or native Linux** — ROCm on native Linux is well-supported and doesn't have the WSL-shim issue. But that's a big workflow change.
-
-## What's left to build (unchanged)
-
-- File-hash caching in `ingest_pdf` (skip re-runs of unchanged PDFs). Still valuable once ingest speed is tolerable.
-- CLI flag to force CPU/GPU choice (right now marker auto-selects via `torch.cuda.is_available()`).
-- M5 (Validator) — the next milestone.
-
-## Where to pick up
-
-If you fix the driver and want to keep moving, the fastest path is:
-
-```bash
-wsl -d Ubuntu-24.04
-cd ~/chrome-and-neon
-source .venv/bin/activate
-python -c 'import torch; assert torch.cuda.is_available(), "still no GPU"'
-chrome-and-neon ingest data/rulebooks/RTG-CPR-HardenedMooks.pdf --book "Hardened Mooks" --type npc_dossier
-# Expect ~30-90 sec vs 18 min on CPU
-```
-
-If the ingest succeeds with clean output, you're unblocked. Move on to ingesting the full library, then file-hash caching, then M5.
+- **Cloud GPU rental** (runpod / vast) — skip the driver install entirely, $0.50/hr for a one-time bulk ingest.
+- **Native Linux or dual-boot** — if the WSL path ever breaks under a driver update, native Linux doesn't need librocdxg (uses `/dev/kfd` directly).
+- **CPU ingest** — marker works fine on CPU, just slow (~30s-3min per page depending on PDF density).
