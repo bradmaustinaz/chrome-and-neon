@@ -29,9 +29,32 @@ def ingest(
 
 
 @app.command("new-campaign")
-def new_campaign(name: str) -> None:
-    """Create a new campaign. (Stub — implemented in M3.)"""
-    typer.echo(f"[M3 stub] would create campaign {name!r}")
+def new_campaign(
+    name: str,
+    slug: str | None = typer.Option(None, "--slug", help="Override the auto-generated slug."),
+) -> None:
+    """Create a new campaign DB under `$CHROME_NEON_DATA_DIR/campaigns/<slug>/`."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import set_active_slug
+    from chrome_and_neon.state.repo import CampaignExistsError, create_campaign
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    try:
+        info = create_campaign(settings.env.chrome_neon_data_dir, name=name, slug=slug)
+    except CampaignExistsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        sys.exit(1)
+    except ValueError as exc:  # e.g. empty slug
+        typer.secho(f"Invalid name: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    set_active_slug(settings.env.chrome_neon_data_dir, info.slug)
+    typer.echo(f"Created campaign {info.slug!r} ({info.name}). Active.")
 
 
 @app.command()
