@@ -16,6 +16,7 @@ from chrome_and_neon.state.repo import (
     create_campaign,
     ensure_open_session_and_scene,
     list_campaigns,
+    record_turn,
 )
 
 __all__ = [
@@ -34,6 +35,7 @@ __all__ = [
     "init_db",
     "list_campaigns",
     "open_engine",
+    "record_turn",
     "set_active_slug",
     "slugify",
     "utcnow",

@@ -9,16 +9,17 @@ from __future__ import annotations
 from pathlib import Path
 
 from pydantic import BaseModel
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func
 from sqlmodel import Session as SASession
 from sqlmodel import select
 
+from chrome_and_neon.openrouter import ChatResponse
 from chrome_and_neon.state.db import (
     campaign_db_path,
     init_db,
     open_engine,
 )
-from chrome_and_neon.state.models import Campaign, Scene, Session, slugify
+from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, slugify
 
 __all__ = [
     "CampaignExistsError",
@@ -26,6 +27,7 @@ __all__ = [
     "create_campaign",
     "ensure_open_session_and_scene",
     "list_campaigns",
+    "record_turn",
 ]
 
 
@@ -134,3 +136,34 @@ def ensure_open_session_and_scene(engine: Engine) -> tuple[int, int]:
         assert open_scene.id is not None
 
         return open_session.id, open_scene.id
+
+
+def record_turn(
+    engine: Engine,
+    *,
+    scene_id: int,
+    player_input: str | None,
+    narration: str,
+    chat_response: ChatResponse,
+) -> Turn:
+    """Append one Turn to the given scene. Ordinal auto-increments within the scene."""
+    with SASession(engine) as db:
+        max_ord = db.exec(
+            select(func.coalesce(func.max(Turn.ordinal), 0)).where(Turn.scene_id == scene_id)
+        ).one()
+        next_ord = int(max_ord) + 1 if not isinstance(max_ord, tuple) else int(max_ord[0]) + 1
+
+        turn = Turn(
+            scene_id=scene_id,
+            ordinal=next_ord,
+            player_input=player_input,
+            narration=narration,
+            model=chat_response.model,
+            prompt_tokens=chat_response.prompt_tokens,
+            completion_tokens=chat_response.completion_tokens,
+            finish_reason=chat_response.finish_reason,
+        )
+        db.add(turn)
+        db.commit()
+        db.refresh(turn)
+        return turn
