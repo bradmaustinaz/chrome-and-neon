@@ -16,10 +16,8 @@ dependencies = [
     "sqlmodel>=0.0.22",
     "chromadb>=0.5",
     "pypdf>=5.0",
+    "unstructured[pdf]>=0.15",
 ]
-
-[project.optional-dependencies]
-ingest = ["unstructured>=0.15"]
 
 [project.scripts]
 chrome-and-neon = "chrome_and_neon.cli:main"
@@ -77,3 +75,11 @@ strict = true
 [[tool.mypy.overrides]]
 module = "chrome_and_neon.state.*"
 strict = true
+
+[[tool.mypy.overrides]]
+module = "chrome_and_neon.rag.*"
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["chromadb.*", "unstructured.*", "unstructured"]
+ignore_missing_imports = true
