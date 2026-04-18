@@ -88,15 +88,20 @@ def narrate(
     player: str | None = typer.Option(
         None, "--player", "-p", help="Optional player input / dialogue this turn."
     ),
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
 ) -> None:
-    """Run one DM narration turn against OpenRouter.
+    """Run one DM narration turn and persist it as a Turn in the active scene.
 
-    Needs OPENROUTER_API_KEY in `.env`. Uses the model configured for the DM role
-    in `config/models.toml`.
+    Needs `OPENROUTER_API_KEY` in `.env`. Uses the DM role config in
+    `config/models.toml`.
     """
     from chrome_and_neon.agents.dm import DMAgent, DMRequest
     from chrome_and_neon.config import Settings
     from chrome_and_neon.openrouter import OpenRouterClient
+    from chrome_and_neon.state.db import get_active_slug, open_engine
+    from chrome_and_neon.state.repo import ensure_open_session_and_scene, record_turn
 
     try:
         settings = Settings.load()
@@ -105,15 +110,60 @@ def narrate(
         typer.echo("Make sure `.env` has OPENROUTER_API_KEY set.", err=True)
         sys.exit(1)
 
+    data_dir = settings.env.chrome_neon_data_dir
+    slug = campaign or get_active_slug(data_dir)
+    if slug is None:
+        typer.secho(
+            "No active campaign. Run `chrome-and-neon new-campaign <name>` first, "
+            "or pass --campaign <slug>.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    db_path = data_dir / "campaigns" / slug / "state.db"
+    if not db_path.is_file():
+        typer.secho(f"Campaign {slug!r} not found at {db_path}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
     client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
     dm_cfg = settings.models.dm
+
+    # Capture the underlying ChatResponse so we can persist token counts etc.
+    last_response: dict[str, object] = {}
+
+    def _capturing_chat(**kwargs):  # type: ignore[no-untyped-def]
+        resp = client.chat(**kwargs)
+        last_response["resp"] = resp
+        return resp
+
     agent = DMAgent(
-        chat_fn=client.chat,
+        chat_fn=_capturing_chat,
         model=dm_cfg.model,
         temperature=dm_cfg.temperature,
         max_tokens=dm_cfg.max_tokens,
     )
+
     result = agent.invoke(DMRequest(scene_description=scene, player_input=player))
+    chat_response = last_response["resp"]
+    assert chat_response is not None  # control flow guarantees this
+
+    engine = open_engine(data_dir, slug)
+    try:
+        _, scene_id = ensure_open_session_and_scene(engine)
+        record_turn(
+            engine,
+            scene_id=scene_id,
+            player_input=player,
+            narration=result.narration,
+            model=chat_response.model,  # type: ignore[attr-defined]
+            prompt_tokens=chat_response.prompt_tokens,  # type: ignore[attr-defined]
+            completion_tokens=chat_response.completion_tokens,  # type: ignore[attr-defined]
+            finish_reason=chat_response.finish_reason,  # type: ignore[attr-defined]
+        )
+    finally:
+        engine.dispose()
+
     typer.echo(result.narration)
 
 

@@ -7,11 +7,17 @@ outside the real `./data/` dir.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from sqlmodel import Session as SASession
+from sqlmodel import select
 from typer.testing import CliRunner
 
 from chrome_and_neon.cli import app
+from chrome_and_neon.openrouter import ChatResponse, OpenRouterClient
+from chrome_and_neon.state.db import open_engine
+from chrome_and_neon.state.models import Turn
 
 runner = CliRunner()
 
@@ -63,3 +69,64 @@ def test_list_campaigns_shows_each_with_active_marker(data_env: Path) -> None:
         line for line in result.output.splitlines() if "second-run" in line
     )
     assert "*" in active_line
+
+
+def _fake_chat(**kwargs: object) -> ChatResponse:
+    """Stand-in for OpenRouterClient.chat, used by narrate tests."""
+    return ChatResponse(
+        content="The neon stutters. You smell ozone and coolant.",
+        model=str(kwargs["model"]),
+        prompt_tokens=42,
+        completion_tokens=17,
+        finish_reason="stop",
+    )
+
+
+def test_narrate_writes_turn_to_active_campaign(data_env: Path) -> None:
+    runner.invoke(app, ["new-campaign", "Neon Dreams"])
+    with patch.object(OpenRouterClient, "chat", new=lambda self, **kw: _fake_chat(**kw)):
+        result = runner.invoke(
+            app,
+            ["narrate", "An empty alley under flickering neon."],
+        )
+    assert result.exit_code == 0, result.output
+    assert "neon stutters" in result.output.lower()
+
+    engine = open_engine(data_env, "neon-dreams")
+    try:
+        with SASession(engine) as db:
+            turns = db.exec(select(Turn)).all()
+    finally:
+        engine.dispose()
+    assert len(turns) == 1
+    assert turns[0].ordinal == 1
+    assert "neon stutters" in turns[0].narration.lower()
+    assert turns[0].prompt_tokens == 42
+    assert turns[0].completion_tokens == 17
+
+
+def test_narrate_requires_active_campaign(data_env: Path) -> None:
+    """With no campaign created, narrate errors out clearly."""
+    result = runner.invoke(app, ["narrate", "A scene."])
+    assert result.exit_code != 0
+    assert "no active campaign" in result.output.lower()
+
+
+def test_narrate_campaign_flag_overrides_active(data_env: Path) -> None:
+    runner.invoke(app, ["new-campaign", "First"])
+    runner.invoke(app, ["new-campaign", "Second"])  # second is active
+
+    with patch.object(OpenRouterClient, "chat", new=lambda self, **kw: _fake_chat(**kw)):
+        result = runner.invoke(
+            app,
+            ["narrate", "A scene.", "--campaign", "first"],
+        )
+    assert result.exit_code == 0, result.output
+
+    engine = open_engine(data_env, "first")
+    try:
+        with SASession(engine) as db:
+            turns = db.exec(select(Turn)).all()
+    finally:
+        engine.dispose()
+    assert len(turns) == 1  # the --campaign flag routed to 'first', not 'second'
