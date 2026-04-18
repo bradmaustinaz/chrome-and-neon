@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from chrome_and_neon.rag.chunker import RawChunk, chunk_pdf
 from chrome_and_neon.rag.embedder import Embedder, OllamaEmbedder, StubEmbedder
+from chrome_and_neon.rag.store import RulebookStore
 
 __all__ = [
     "Embedder",
     "OllamaEmbedder",
     "RawChunk",
+    "RulebookStore",
     "StubEmbedder",
     "chunk_pdf",
 ]
