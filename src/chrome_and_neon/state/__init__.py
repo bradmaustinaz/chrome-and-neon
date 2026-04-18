@@ -10,17 +10,27 @@ from chrome_and_neon.state.db import (
     set_active_slug,
 )
 from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, slugify, utcnow
+from chrome_and_neon.state.repo import (
+    CampaignExistsError,
+    CampaignInfo,
+    create_campaign,
+    list_campaigns,
+)
 
 __all__ = [
     "Campaign",
+    "CampaignExistsError",
+    "CampaignInfo",
     "Scene",
     "Session",
     "Turn",
     "campaign_db_path",
     "campaign_dir",
     "clear_active_slug",
+    "create_campaign",
     "get_active_slug",
     "init_db",
+    "list_campaigns",
     "open_engine",
     "set_active_slug",
     "slugify",
