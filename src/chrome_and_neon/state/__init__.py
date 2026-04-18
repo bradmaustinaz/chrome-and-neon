@@ -14,6 +14,7 @@ from chrome_and_neon.state.repo import (
     CampaignExistsError,
     CampaignInfo,
     create_campaign,
+    ensure_open_session_and_scene,
     list_campaigns,
 )
 
@@ -28,6 +29,7 @@ __all__ = [
     "campaign_dir",
     "clear_active_slug",
     "create_campaign",
+    "ensure_open_session_and_scene",
     "get_active_slug",
     "init_db",
     "list_campaigns",

@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from pydantic import BaseModel
+from sqlalchemy import Engine
 from sqlmodel import Session as SASession
 from sqlmodel import select
 
@@ -17,12 +18,13 @@ from chrome_and_neon.state.db import (
     init_db,
     open_engine,
 )
-from chrome_and_neon.state.models import Campaign, slugify
+from chrome_and_neon.state.models import Campaign, Scene, Session, slugify
 
 __all__ = [
     "CampaignExistsError",
     "CampaignInfo",
     "create_campaign",
+    "ensure_open_session_and_scene",
     "list_campaigns",
 ]
 
@@ -88,3 +90,47 @@ def list_campaigns(data_dir: Path) -> list[CampaignInfo]:
         finally:
             engine.dispose()
     return infos
+
+
+def ensure_open_session_and_scene(engine: Engine) -> tuple[int, int]:
+    """Return `(session_id, scene_id)` for the currently-open session/scene.
+
+    If none is open, creates one session with default timestamps and one
+    scene with title 'Opening Scene'. Returns existing pair otherwise.
+
+    Relies on the partial unique indices (`init_db`) to enforce the
+    one-open invariant — two callers racing on the same DB get a constraint
+    violation, not silently duplicated rows.
+    """
+    with SASession(engine) as db:
+        campaign = db.exec(select(Campaign)).first()
+        if campaign is None or campaign.id is None:
+            raise RuntimeError("ensure_open_session_and_scene: no Campaign row found")
+
+        open_session = db.exec(
+            select(Session).where(
+                Session.campaign_id == campaign.id,
+                Session.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if open_session is None:
+            open_session = Session(campaign_id=campaign.id)
+            db.add(open_session)
+            db.commit()
+            db.refresh(open_session)
+        assert open_session.id is not None
+
+        open_scene = db.exec(
+            select(Scene).where(
+                Scene.session_id == open_session.id,
+                Scene.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if open_scene is None:
+            open_scene = Scene(session_id=open_session.id, title="Opening Scene")
+            db.add(open_scene)
+            db.commit()
+            db.refresh(open_scene)
+        assert open_scene.id is not None
+
+        return open_session.id, open_scene.id
