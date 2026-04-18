@@ -66,7 +66,9 @@ def test_models_config_rejects_missing_role(tmp_path: Path) -> None:
                 "[roles.validator]",
                 'model = "test/v"',
                 "[roles.embedder]",
+                'base_url = "http://localhost:11434/v1"',
                 'model = "test/e"',
+                "dim = 1024",
             ]
         ),
         encoding="utf-8",
@@ -142,7 +144,9 @@ def test_settings_load_accepts_custom_paths(tmp_path: Path) -> None:
                 "[roles.summarizer]",
                 'model = "custom/s"',
                 "[roles.embedder]",
+                'base_url = "http://localhost:11434/v1"',
                 'model = "custom/e"',
+                "dim = 1024",
             ]
         ),
         encoding="utf-8",
@@ -156,3 +160,44 @@ def test_settings_load_accepts_custom_paths(tmp_path: Path) -> None:
     )
     assert settings.models.dm.model == "custom/dm"
     assert settings.campaign.validator.max_retries == 5
+
+
+# ---------------------------------------------------------------------------
+# EmbedderConfig
+# ---------------------------------------------------------------------------
+
+
+def test_embedder_config_rejects_missing_required() -> None:
+    from chrome_and_neon.config import EmbedderConfig
+
+    with pytest.raises(ValidationError):
+        EmbedderConfig()  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        EmbedderConfig(base_url="http://x/v1", model="m")  # type: ignore[call-arg]  # missing dim
+
+
+def test_embedder_config_defaults() -> None:
+    from chrome_and_neon.config import EmbedderConfig
+
+    cfg = EmbedderConfig(
+        base_url="http://localhost:11434/v1", model="mxbai-embed-large", dim=1024
+    )
+    assert cfg.batch_size == 64
+    assert cfg.api_key == "ollama"
+
+
+def test_embedder_config_rejects_invalid_dim() -> None:
+    from chrome_and_neon.config import EmbedderConfig
+
+    with pytest.raises(ValidationError):
+        EmbedderConfig(base_url="http://x/v1", model="m", dim=0)
+
+
+def test_embedder_loads_from_project_models_toml() -> None:
+    """The shipped config/models.toml must have a full embedder block."""
+    root = Path(__file__).resolve().parents[1]
+    cfg = load_models_config(root / "config" / "models.toml")
+    assert cfg.embedder.base_url.startswith("http")
+    assert cfg.embedder.model
+    assert cfg.embedder.dim >= 1
+    assert cfg.embedder.batch_size >= 1

@@ -18,6 +18,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 __all__ = [
     "CampaignConfig",
+    "EmbedderConfig",
     "EnvSettings",
     "MemoryConfig",
     "ModelsConfig",
@@ -67,18 +68,34 @@ class RoleModel(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1)
 
 
-class ModelsConfig(BaseModel):
-    """Per-role routing for all agent roles. Required: dm, npc, validator, summarizer.
+class EmbedderConfig(BaseModel):
+    """Config for the RAG embedder (see `chrome_and_neon.rag.embedder`).
 
-    `embedder` is the embedding model used for RAG + memory; it has no
-    temperature / max_tokens.
+    `api_key` is a dummy by default — Ollama accepts any non-empty string.
+    Set `base_url` + `model` to match the running Ollama instance and the
+    pulled embedding model.
+    """
+
+    base_url: str
+    model: str
+    dim: int = Field(ge=1)
+    batch_size: int = Field(default=64, ge=1)
+    api_key: str = "ollama"
+
+
+class ModelsConfig(BaseModel):
+    """Per-role routing for all agent roles.
+
+    Chat roles (dm / npc / validator / summarizer) use `RoleModel`. The
+    embedder has a different shape (`EmbedderConfig`) because it runs
+    through Ollama's OpenAI-compatible `/v1/embeddings` endpoint.
     """
 
     dm: RoleModel
     npc: RoleModel
     validator: RoleModel
     summarizer: RoleModel
-    embedder: RoleModel
+    embedder: EmbedderConfig
 
 
 def load_models_config(path: Path) -> ModelsConfig:
