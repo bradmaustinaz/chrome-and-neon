@@ -87,6 +87,68 @@ def ingest(
     )
 
 
+@app.command("rag-query")
+def rag_query_cmd(
+    text: str = typer.Argument(..., help="Query text."),
+    type: list[str] = typer.Option(
+        ..., "--type", help="Chunk types to search (repeatable)."
+    ),
+    top_k: int = typer.Option(5, "--top-k", help="Maximum number of results."),
+    book: str | None = typer.Option(
+        None, "--book", help="Restrict to chunks from one book name."
+    ),
+) -> None:
+    """Debug/smoke command: run a RAG query and print the top-k results."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.rag.query import query as rag_query_fn
+    from chrome_and_neon.rag.store import RulebookStore
+
+    valid_types = {"rules", "lore", "adventure", "npc_dossier", "solo_rules"}
+    bad = [t for t in type if t not in valid_types]
+    if bad:
+        typer.secho(
+            f"Invalid --type {bad!r}. Must be from: {', '.join(sorted(valid_types))}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    emb_cfg = settings.models.embedder
+    embedder = OllamaEmbedder(
+        base_url=emb_cfg.base_url,
+        model=emb_cfg.model,
+        dim=emb_cfg.dim,
+        batch_size=emb_cfg.batch_size,
+        api_key=emb_cfg.api_key,
+    )
+    store = RulebookStore.open(settings.env.chrome_neon_data_dir)
+    citations = rag_query_fn(
+        text,
+        chunk_types=type,  # type: ignore[arg-type]
+        top_k=top_k,
+        book=book,
+        embedder=embedder,
+        store=store,
+    )
+    if not citations:
+        typer.echo("No results.")
+        return
+    for c in citations:
+        header = f"[{c.score:.2f}] {c.book} p.{c.page}"
+        if c.section:
+            header += f" §{c.section}"
+        typer.echo(header)
+        preview = c.text[:200].replace("\n", " ")
+        typer.echo(f"       {preview}{'...' if len(c.text) > 200 else ''}")
+
+
 @app.command("new-campaign")
 def new_campaign(
     name: str,

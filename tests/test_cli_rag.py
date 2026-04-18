@@ -123,3 +123,77 @@ class TestIngestCli:
 
         store = RulebookStore.open(data_env)
         assert store.count() == 1
+
+
+class TestRagQueryCli:
+    def test_prints_citations_with_book_page_section(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        pdf = data_env / "fake.pdf"
+        pdf.write_bytes(b"fake")
+        # Seed first.
+        runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
+
+        result = runner.invoke(
+            app,
+            ["rag-query", "combat rules a", "--type", "rules", "--top-k", "1"],
+        )
+        assert result.exit_code == 0, result.output
+        # Header line: "[score] Core p.1 §Combat"
+        assert "Core p.1" in result.output
+        assert "§Combat" in result.output
+
+    def test_no_results_prints_message(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        # Empty store.
+        result = runner.invoke(
+            app,
+            ["rag-query", "anything", "--type", "rules"],
+        )
+        assert result.exit_code == 0
+        assert "no results" in result.output.lower()
+
+    def test_rejects_invalid_type(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        result = runner.invoke(
+            app,
+            ["rag-query", "q", "--type", "bogus"],
+        )
+        assert result.exit_code != 0
+        assert "Invalid --type" in result.output
+
+    def test_book_filter_is_honored(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        pdf = data_env / "fake.pdf"
+        pdf.write_bytes(b"fake")
+        runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
+
+        # Seed another book with different text.
+        stub_chunker.clear()
+        stub_chunker.append(
+            RawChunk(text="errata text", page=1, section="", chunk_index_in_page=0)
+        )
+        runner.invoke(app, ["ingest", str(pdf), "--book", "Errata", "--type", "rules"])
+
+        result = runner.invoke(
+            app,
+            ["rag-query", "text", "--type", "rules", "--book", "Errata"],
+        )
+        assert result.exit_code == 0, result.output
+        assert "Errata" in result.output
+        assert "Core p." not in result.output
