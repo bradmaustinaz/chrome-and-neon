@@ -58,6 +58,10 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B011"]
 
+[tool.ruff.lint.flake8-bugbear]
+# Typer relies on call-as-default for Argument/Option; whitelist them.
+extend-immutable-calls = ["typer.Argument", "typer.Option"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"

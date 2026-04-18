@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from chrome_and_neon.rag.chunker import RawChunk, chunk_pdf
+from chrome_and_neon.rag.chunker import chunk_pdf
 
 
 class _FakeElement:
@@ -129,9 +129,7 @@ class TestChunkPdfStructure:
 
 
 class TestChunkPdfSizing:
-    def test_splits_at_token_limit(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_splits_at_token_limit(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         # Each element ~300 tokens (~1200 chars) → 3 elements = 900 tokens.
         # With max_tokens=500, should split across 2+ chunks.
         body = "word " * 300  # 1500 chars ≈ 375 tokens

@@ -48,8 +48,18 @@ class TestQueryHappyPath:
             tmp_path,
             monkeypatch,
             [
-                RawChunk(text="combat rules apply here", page=1, section="Combat", chunk_index_in_page=0),
-                RawChunk(text="critical hits deal 5", page=2, section="Combat", chunk_index_in_page=0),
+                RawChunk(
+                    text="combat rules apply here",
+                    page=1,
+                    section="Combat",
+                    chunk_index_in_page=0,
+                ),
+                RawChunk(
+                    text="critical hits deal 5",
+                    page=2,
+                    section="Combat",
+                    chunk_index_in_page=0,
+                ),
             ],
             book="Core",
             chunk_type="rules",
@@ -90,9 +100,7 @@ class TestQueryHappyPath:
         scores = [c.score for c in cites]
         assert scores == sorted(scores, reverse=True)
 
-    def test_top_k_respected(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_top_k_respected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         store, embedder = _seed(
             tmp_path,
             monkeypatch,
@@ -144,12 +152,8 @@ class TestQueryFilters:
             store=store,
         )
 
-        rules_cites = query(
-            "text", chunk_types=["rules"], top_k=10, embedder=embedder, store=store
-        )
-        lore_cites = query(
-            "text", chunk_types=["lore"], top_k=10, embedder=embedder, store=store
-        )
+        rules_cites = query("text", chunk_types=["rules"], top_k=10, embedder=embedder, store=store)
+        lore_cites = query("text", chunk_types=["lore"], top_k=10, embedder=embedder, store=store)
         assert all(c.chunk_type == "rules" for c in rules_cites)
         assert all(c.chunk_type == "lore" for c in lore_cites)
         assert len(rules_cites) + len(lore_cites) == 2

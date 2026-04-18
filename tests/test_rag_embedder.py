@@ -1,12 +1,13 @@
 """Tests for chrome_and_neon.rag.embedder."""
 
 from __future__ import annotations
+
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chrome_and_neon.rag.embedder import Embedder, StubEmbedder
+from chrome_and_neon.rag.embedder import Embedder, OllamaEmbedder, StubEmbedder
 
 
 class TestStubEmbedder:
@@ -59,14 +60,9 @@ class TestEmbedderProtocol:
         assert isinstance(e, Embedder)
 
 
-from chrome_and_neon.rag.embedder import OllamaEmbedder
-
-
 def _fake_embeddings_response(dim: int, count: int) -> SimpleNamespace:
     """Build a response object shaped like openai's embeddings response."""
-    return SimpleNamespace(
-        data=[SimpleNamespace(embedding=[0.1] * dim) for _ in range(count)]
-    )
+    return SimpleNamespace(data=[SimpleNamespace(embedding=[0.1] * dim) for _ in range(count)])
 
 
 class TestOllamaEmbedder:
@@ -146,9 +142,7 @@ class TestOllamaEmbedder:
             inner = MagicMock()
             MockOpenAI.return_value = inner
 
-            emb = OllamaEmbedder(
-                base_url="http://localhost:11434/v1", model="m", dim=1024
-            )
+            emb = OllamaEmbedder(base_url="http://localhost:11434/v1", model="m", dim=1024)
             assert emb.embed_batch([]) == []
             inner.embeddings.create.assert_not_called()
 
@@ -159,8 +153,6 @@ class TestOllamaEmbedder:
             inner.embeddings.create.return_value = _fake_embeddings_response(512, 1)
             MockOpenAI.return_value = inner
 
-            emb = OllamaEmbedder(
-                base_url="http://localhost:11434/v1", model="m", dim=1024
-            )
+            emb = OllamaEmbedder(base_url="http://localhost:11434/v1", model="m", dim=1024)
             with pytest.raises(ValueError, match="dim mismatch"):
                 emb.embed_batch(["text"])

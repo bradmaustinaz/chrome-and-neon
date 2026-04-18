@@ -44,9 +44,7 @@ def stub_chunker(monkeypatch: pytest.MonkeyPatch) -> list[RawChunk]:
         RawChunk(text="combat rules b", page=1, section="Combat", chunk_index_in_page=1),
         RawChunk(text="netrun rules", page=2, section="Netrun", chunk_index_in_page=0),
     ]
-    monkeypatch.setattr(
-        "chrome_and_neon.rag.ingest.chunk_pdf", lambda path, **kwargs: chunks
-    )
+    monkeypatch.setattr("chrome_and_neon.rag.ingest.chunk_pdf", lambda path, **kwargs: chunks)
     return chunks
 
 
@@ -108,9 +106,7 @@ class TestIngestCli:
         assert r1.exit_code == 0
         # Mutate chunker return to 1 chunk, re-ingest with --replace.
         stub_chunker.clear()
-        stub_chunker.append(
-            RawChunk(text="new only", page=1, section="", chunk_index_in_page=0)
-        )
+        stub_chunker.append(RawChunk(text="new only", page=1, section="", chunk_index_in_page=0))
         r2 = runner.invoke(
             app,
             ["ingest", str(pdf), "--book", "Core", "--type", "rules", "--replace"],
@@ -185,9 +181,7 @@ class TestRagQueryCli:
 
         # Seed another book with different text.
         stub_chunker.clear()
-        stub_chunker.append(
-            RawChunk(text="errata text", page=1, section="", chunk_index_in_page=0)
-        )
+        stub_chunker.append(RawChunk(text="errata text", page=1, section="", chunk_index_in_page=0))
         runner.invoke(app, ["ingest", str(pdf), "--book", "Errata", "--type", "rules"])
 
         result = runner.invoke(

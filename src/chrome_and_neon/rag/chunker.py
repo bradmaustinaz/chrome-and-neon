@@ -11,9 +11,10 @@ can monkeypatch it without installing `unstructured`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 __all__ = ["RawChunk", "chunk_pdf"]
 
@@ -97,9 +98,7 @@ def chunk_pdf(
         joined = "\n".join(buffer).strip()
         if not joined:
             return None
-        return RawChunk(
-            text=joined, page=page, section=section, chunk_index_in_page=chunk_idx
-        )
+        return RawChunk(text=joined, page=page, section=section, chunk_index_in_page=chunk_idx)
 
     for page in sorted(by_page.keys()):
         buffer: list[str] = []

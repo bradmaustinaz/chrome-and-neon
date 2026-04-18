@@ -90,13 +90,9 @@ def ingest(
 @app.command("rag-query")
 def rag_query_cmd(
     text: str = typer.Argument(..., help="Query text."),
-    type: list[str] = typer.Option(
-        ..., "--type", help="Chunk types to search (repeatable)."
-    ),
+    type: list[str] = typer.Option(..., "--type", help="Chunk types to search (repeatable)."),
     top_k: int = typer.Option(5, "--top-k", help="Maximum number of results."),
-    book: str | None = typer.Option(
-        None, "--book", help="Restrict to chunks from one book name."
-    ),
+    book: str | None = typer.Option(None, "--book", help="Restrict to chunks from one book name."),
 ) -> None:
     """Debug/smoke command: run a RAG query and print the top-k results."""
     from chrome_and_neon.config import Settings

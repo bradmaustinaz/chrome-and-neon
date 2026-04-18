@@ -52,9 +52,7 @@ class TestIngestHappyPath:
         assert report.pages == 2
         assert report.elapsed_s >= 0.0
 
-    def test_chunks_land_in_store(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_chunks_land_in_store(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_chunker(monkeypatch, _fake_chunks())
         store = RulebookStore.open(tmp_path)
         embedder = StubEmbedder(dim=16)

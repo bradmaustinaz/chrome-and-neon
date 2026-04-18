@@ -179,9 +179,7 @@ def test_embedder_config_rejects_missing_required() -> None:
 def test_embedder_config_defaults() -> None:
     from chrome_and_neon.config import EmbedderConfig
 
-    cfg = EmbedderConfig(
-        base_url="http://localhost:11434/v1", model="mxbai-embed-large", dim=1024
-    )
+    cfg = EmbedderConfig(base_url="http://localhost:11434/v1", model="mxbai-embed-large", dim=1024)
     assert cfg.batch_size == 64
     assert cfg.api_key == "ollama"
 
