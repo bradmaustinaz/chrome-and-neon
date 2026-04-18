@@ -6,6 +6,6 @@ See `chrome_and_neon/rag/embedder.py`, `chunker.py`, `store.py`, `ingest.py`,
 
 from __future__ import annotations
 
-from chrome_and_neon.rag.embedder import Embedder, StubEmbedder
+from chrome_and_neon.rag.embedder import Embedder, OllamaEmbedder, StubEmbedder
 
-__all__ = ["Embedder", "StubEmbedder"]
+__all__ = ["Embedder", "OllamaEmbedder", "StubEmbedder"]

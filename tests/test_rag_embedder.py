@@ -1,6 +1,8 @@
 """Tests for chrome_and_neon.rag.embedder."""
 
 from __future__ import annotations
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -55,3 +57,110 @@ class TestEmbedderProtocol:
         e: Embedder = _Custom()
         assert e.embed_batch(["x"]) == [[0.0] * 8]
         assert isinstance(e, Embedder)
+
+
+from chrome_and_neon.rag.embedder import OllamaEmbedder
+
+
+def _fake_embeddings_response(dim: int, count: int) -> SimpleNamespace:
+    """Build a response object shaped like openai's embeddings response."""
+    return SimpleNamespace(
+        data=[SimpleNamespace(embedding=[0.1] * dim) for _ in range(count)]
+    )
+
+
+class TestOllamaEmbedder:
+    def test_wires_base_url_and_dummy_key(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            MockOpenAI.return_value = MagicMock()
+            OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="mxbai-embed-large",
+                dim=1024,
+            )
+            MockOpenAI.assert_called_once_with(
+                api_key="ollama", base_url="http://localhost:11434/v1"
+            )
+
+    def test_custom_api_key_honored(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            MockOpenAI.return_value = MagicMock()
+            OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="m",
+                dim=1024,
+                api_key="custom-key",
+            )
+            MockOpenAI.assert_called_once_with(
+                api_key="custom-key", base_url="http://localhost:11434/v1"
+            )
+
+    def test_embed_batch_single_call_when_under_batch_size(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+            inner.embeddings.create.return_value = _fake_embeddings_response(1024, 3)
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="mxbai-embed-large",
+                dim=1024,
+                batch_size=64,
+            )
+            out = emb.embed_batch(["a", "b", "c"])
+
+            assert len(out) == 3
+            assert all(len(v) == 1024 for v in out)
+            assert inner.embeddings.create.call_count == 1
+            call = inner.embeddings.create.call_args
+            assert call.kwargs["model"] == "mxbai-embed-large"
+            assert call.kwargs["input"] == ["a", "b", "c"]
+
+    def test_embed_batch_slices_into_sub_batches(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+
+            def _side_effect(*, model: str, input: list[str]) -> SimpleNamespace:
+                return _fake_embeddings_response(1024, len(input))
+
+            inner.embeddings.create.side_effect = _side_effect
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="m",
+                dim=1024,
+                batch_size=2,
+            )
+            out = emb.embed_batch(["a", "b", "c", "d", "e"])
+
+            assert len(out) == 5
+            assert inner.embeddings.create.call_count == 3
+            calls = inner.embeddings.create.call_args_list
+            assert calls[0].kwargs["input"] == ["a", "b"]
+            assert calls[1].kwargs["input"] == ["c", "d"]
+            assert calls[2].kwargs["input"] == ["e"]
+
+    def test_empty_input_does_no_api_call(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1", model="m", dim=1024
+            )
+            assert emb.embed_batch([]) == []
+            inner.embeddings.create.assert_not_called()
+
+    def test_rejects_dim_mismatch(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+            # model returns 512-dim but we expected 1024
+            inner.embeddings.create.return_value = _fake_embeddings_response(512, 1)
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1", model="m", dim=1024
+            )
+            with pytest.raises(ValueError, match="dim mismatch"):
+                emb.embed_batch(["text"])

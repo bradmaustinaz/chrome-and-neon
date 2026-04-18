@@ -15,7 +15,9 @@ from __future__ import annotations
 import hashlib
 from typing import Protocol, runtime_checkable
 
-__all__ = ["Embedder", "StubEmbedder"]
+from openai import OpenAI
+
+__all__ = ["Embedder", "OllamaEmbedder", "StubEmbedder"]
 
 
 @runtime_checkable
@@ -50,3 +52,43 @@ class StubEmbedder:
         needed = (self.dim + len(h) - 1) // len(h)
         tiled = (h * needed)[: self.dim]
         return [(b / 127.5) - 1.0 for b in tiled]
+
+
+class OllamaEmbedder:
+    """Production embedder backed by Ollama's OpenAI-compatible endpoint.
+
+    Ollama exposes `/v1/embeddings` when given any non-empty API key
+    (the default `"ollama"` sentinel works). We reuse the `openai` SDK
+    so the whole codebase routes through one HTTP client pattern.
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        dim: int,
+        batch_size: int = 64,
+        api_key: str = "ollama",
+    ) -> None:
+        self.base_url = base_url
+        self.model = model
+        self.dim = dim
+        self.batch_size = batch_size
+        self._client = OpenAI(api_key=api_key, base_url=base_url)
+
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        out: list[list[float]] = []
+        for i in range(0, len(texts), self.batch_size):
+            chunk = texts[i : i + self.batch_size]
+            resp = self._client.embeddings.create(model=self.model, input=chunk)
+            vectors = [list(d.embedding) for d in resp.data]
+            if vectors and len(vectors[0]) != self.dim:
+                raise ValueError(
+                    f"OllamaEmbedder dim mismatch: expected {self.dim}, "
+                    f"got {len(vectors[0])} from model {self.model!r}"
+                )
+            out.extend(vectors)
+        return out
