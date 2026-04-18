@@ -10,13 +10,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast, get_args
 
 from chrome_and_neon.rag.embedder import Embedder
 from chrome_and_neon.rag.ingest import ChunkType
 from chrome_and_neon.rag.store import RulebookStore
 
 __all__ = ["Citation", "query"]
+
+_VALID_CHUNK_TYPES: frozenset[str] = frozenset(get_args(ChunkType))
 
 
 @dataclass(frozen=True)
@@ -27,7 +29,7 @@ class Citation:
     book: str
     page: int
     section: str
-    chunk_type: str
+    chunk_type: ChunkType
     score: float  # cosine similarity; higher is better
 
 
@@ -88,13 +90,17 @@ def query(
 
     citations: list[Citation] = []
     for _id, doc, meta, dist in zip(ids, docs, metas, dists, strict=True):
+        raw_type = str(meta.get("chunk_type", ""))
+        if raw_type not in _VALID_CHUNK_TYPES:
+            # Stored metadata drifted from the Literal — skip rather than lie.
+            continue
         citations.append(
             Citation(
                 text=str(doc),
                 book=str(meta.get("book", "")),
                 page=int(meta.get("page", 0)),
                 section=str(meta.get("section", "")),
-                chunk_type=str(meta.get("chunk_type", "")),
+                chunk_type=cast(ChunkType, raw_type),
                 score=1.0 - float(dist),
             )
         )

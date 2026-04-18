@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 
 from pydantic import BaseModel
 
@@ -19,9 +19,19 @@ from chrome_and_neon.rag.chunker import chunk_pdf
 from chrome_and_neon.rag.embedder import Embedder
 from chrome_and_neon.rag.store import RulebookStore
 
-__all__ = ["ChunkType", "IngestReport", "ingest_pdf"]
+__all__ = ["ChunkMetadata", "ChunkType", "IngestReport", "ingest_pdf"]
 
 ChunkType = Literal["rules", "lore", "adventure", "npc_dossier", "solo_rules"]
+
+
+class ChunkMetadata(TypedDict):
+    """Shape of the metadata dict stored alongside every Chroma chunk."""
+
+    book: str
+    page: int
+    section: str
+    chunk_type: ChunkType
+    source_path: str
 
 
 class IngestReport(BaseModel):
@@ -82,14 +92,14 @@ def ingest_pdf(
     pages = len({c.page for c in raw_chunks})
     ids = [_chunk_id(book, c.page, c.chunk_index_in_page) for c in raw_chunks]
     texts = [c.text for c in raw_chunks]
-    metadatas: list[dict[str, object]] = [
-        {
-            "book": book,
-            "page": c.page,
-            "section": c.section,
-            "chunk_type": chunk_type,
-            "source_path": str(pdf_path),
-        }
+    metadatas: list[ChunkMetadata] = [
+        ChunkMetadata(
+            book=book,
+            page=c.page,
+            section=c.section,
+            chunk_type=chunk_type,
+            source_path=str(pdf_path),
+        )
         for c in raw_chunks
     ]
 

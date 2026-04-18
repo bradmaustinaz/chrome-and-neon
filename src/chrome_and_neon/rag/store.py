@@ -7,6 +7,7 @@ per-campaign world lore (M6+).
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,28 +32,37 @@ class RulebookStore:
 
     @classmethod
     def open(cls, data_dir: Path) -> RulebookStore:
-        """Open (or create) the rulebook collection under `<data_dir>/chroma/rulebooks/`."""
+        """Open (or create) the rulebook collection under `<data_dir>/chroma/rulebooks/`.
+
+        The collection is configured for cosine distance so `query.py` can
+        return a true cosine similarity score (1 - distance, bounded to
+        [-1, 1]). Chroma sets the metric at collection creation; reopening
+        an existing L2 collection with this metadata is a no-op.
+        """
         chroma_dir = data_dir / "chroma" / "rulebooks"
         chroma_dir.mkdir(parents=True, exist_ok=True)
         client = chromadb.PersistentClient(path=str(chroma_dir))
-        collection = client.get_or_create_collection(name=cls._COLLECTION_NAME)
+        collection = client.get_or_create_collection(
+            name=cls._COLLECTION_NAME,
+            metadata={"hnsw:space": "cosine"},
+        )
         return cls(client, collection)
 
     def upsert(
         self,
         *,
-        ids: list[str],
-        embeddings: list[list[float]],
-        documents: list[str],
-        metadatas: list[dict[str, Any]],
+        ids: Sequence[str],
+        embeddings: Sequence[Sequence[float]],
+        documents: Sequence[str],
+        metadatas: Sequence[Mapping[str, Any]],
     ) -> None:
         if not ids:
             return
         self._collection.upsert(
-            ids=ids,
-            embeddings=embeddings,
-            documents=documents,
-            metadatas=metadatas,
+            ids=list(ids),
+            embeddings=[list(e) for e in embeddings],
+            documents=list(documents),
+            metadatas=list(metadatas),
         )
 
     def query(
