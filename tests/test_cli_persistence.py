@@ -42,3 +42,24 @@ def test_new_campaign_explicit_slug(data_env: Path) -> None:
     result = runner.invoke(app, ["new-campaign", "Neon Dreams", "--slug", "custom-one"])
     assert result.exit_code == 0
     assert (data_env / "campaigns" / "custom-one" / "state.db").is_file()
+
+
+def test_list_campaigns_empty(data_env: Path) -> None:
+    result = runner.invoke(app, ["list-campaigns"])
+    assert result.exit_code == 0
+    assert "no campaigns" in result.output.lower()
+
+
+def test_list_campaigns_shows_each_with_active_marker(data_env: Path) -> None:
+    runner.invoke(app, ["new-campaign", "First Run"])
+    runner.invoke(app, ["new-campaign", "Second Run"])
+    # Second one is active (last `new-campaign` call set the pointer).
+    result = runner.invoke(app, ["list-campaigns"])
+    assert result.exit_code == 0
+    assert "first-run" in result.output
+    assert "second-run" in result.output
+    # Active marker — we'll look for '*' next to the active slug.
+    active_line = next(
+        line for line in result.output.splitlines() if "second-run" in line
+    )
+    assert "*" in active_line

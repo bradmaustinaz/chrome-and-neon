@@ -57,6 +57,31 @@ def new_campaign(
     typer.echo(f"Created campaign {info.slug!r} ({info.name}). Active.")
 
 
+@app.command("list-campaigns")
+def list_campaigns_cmd() -> None:
+    """List all campaigns in the data dir. `*` marks the active one."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import get_active_slug
+    from chrome_and_neon.state.repo import list_campaigns
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    infos = list_campaigns(data_dir)
+    if not infos:
+        typer.echo("No campaigns yet. Use `new-campaign <name>` to create one.")
+        return
+
+    active = get_active_slug(data_dir)
+    for info in infos:
+        marker = "*" if info.slug == active else " "
+        typer.echo(f"{marker} {info.slug:<30} {info.name}")
+
+
 @app.command()
 def narrate(
     scene: str = typer.Argument(..., help="Objective scene description for the DM."),
