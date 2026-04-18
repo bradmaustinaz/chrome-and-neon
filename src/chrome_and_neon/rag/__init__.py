@@ -6,4 +6,6 @@ See `chrome_and_neon/rag/embedder.py`, `chunker.py`, `store.py`, `ingest.py`,
 
 from __future__ import annotations
 
-__all__: list[str] = []
+from chrome_and_neon.rag.embedder import Embedder, StubEmbedder
+
+__all__ = ["Embedder", "StubEmbedder"]
