@@ -25,6 +25,7 @@ data/campaigns/*
 !data/campaigns/.gitkeep
 data/logs/*
 !data/logs/.gitkeep
+data/chroma/
 
 # OS / editor
 .DS_Store

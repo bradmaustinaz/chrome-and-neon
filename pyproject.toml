@@ -16,7 +16,7 @@ dependencies = [
     "sqlmodel>=0.0.22",
     "chromadb>=0.5",
     "pypdf>=5.0",
-    "unstructured[pdf]>=0.15",
+    "marker-pdf>=1.0",
 ]
 
 [project.scripts]
@@ -85,5 +85,5 @@ module = "chrome_and_neon.rag.*"
 strict = true
 
 [[tool.mypy.overrides]]
-module = ["chromadb.*", "unstructured.*", "unstructured"]
+module = ["chromadb.*", "marker.*", "marker", "surya.*", "tabled.*"]
 ignore_missing_imports = true
