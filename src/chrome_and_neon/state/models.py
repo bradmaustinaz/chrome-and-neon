@@ -2,14 +2,28 @@
 
 One SQLite DB per campaign lives at `data/campaigns/<slug>/state.db`.
 Tables: campaign (one row), session (many), scene (many), turn (many).
+
+Invariants (enforced by SQLite partial unique indices added in db.py):
+- At most one session per DB with `ended_at IS NULL` (the "open" session).
+- At most one scene per session with `ended_at IS NULL` (the "open" scene).
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import UTC, datetime
 
-__all__ = ["slugify"]
+from sqlmodel import Field, SQLModel
+
+__all__ = [
+    "Campaign",
+    "Scene",
+    "Session",
+    "Turn",
+    "slugify",
+    "utcnow",
+]
 
 
 def slugify(name: str) -> str:
@@ -27,3 +41,60 @@ def slugify(name: str) -> str:
     if not cleaned:
         raise ValueError(f"slugify: {name!r} reduces to an empty slug")
     return cleaned
+
+
+def utcnow() -> datetime:
+    """Timezone-aware now() in UTC. Single source so tests can monkeypatch it."""
+    return datetime.now(UTC)
+
+
+class Campaign(SQLModel, table=True):
+    """The single Campaign row for this SQLite file."""
+
+    __tablename__ = "campaign"
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(unique=True, index=True, max_length=100)
+    name: str
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class Session(SQLModel, table=True):
+    """A single play sitting. Multiple scenes can live in one session."""
+
+    __tablename__ = "session"
+
+    id: int | None = Field(default=None, primary_key=True)
+    campaign_id: int = Field(foreign_key="campaign.id", index=True)
+    started_at: datetime = Field(default_factory=utcnow)
+    ended_at: datetime | None = Field(default=None)
+
+
+class Scene(SQLModel, table=True):
+    """A location/beat within a session. Combat is a scene; a conversation is a scene."""
+
+    __tablename__ = "scene"
+
+    id: int | None = Field(default=None, primary_key=True)
+    session_id: int = Field(foreign_key="session.id", index=True)
+    title: str
+    description: str | None = Field(default=None)
+    started_at: datetime = Field(default_factory=utcnow)
+    ended_at: datetime | None = Field(default=None)
+
+
+class Turn(SQLModel, table=True):
+    """One DM narration + the player input (if any) that preceded it."""
+
+    __tablename__ = "turn"
+
+    id: int | None = Field(default=None, primary_key=True)
+    scene_id: int = Field(foreign_key="scene.id", index=True)
+    ordinal: int = Field(ge=1)
+    player_input: str | None = Field(default=None)
+    narration: str
+    model: str = Field(default="", max_length=200)
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    finish_reason: str | None = Field(default=None, max_length=50)
+    created_at: datetime = Field(default_factory=utcnow)
