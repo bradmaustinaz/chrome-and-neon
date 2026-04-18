@@ -13,7 +13,6 @@ from sqlalchemy import Engine, func
 from sqlmodel import Session as SASession
 from sqlmodel import select
 
-from chrome_and_neon.openrouter import ChatResponse
 from chrome_and_neon.state.db import (
     campaign_db_path,
     init_db,
@@ -144,9 +143,17 @@ def record_turn(
     scene_id: int,
     player_input: str | None,
     narration: str,
-    chat_response: ChatResponse,
+    model: str,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    finish_reason: str | None = None,
 ) -> Turn:
-    """Append one Turn to the given scene. Ordinal auto-increments within the scene."""
+    """Append one Turn to the given scene. Ordinal auto-increments within the scene.
+
+    LLM metadata (model, token counts, finish_reason) comes in as flat kwargs —
+    the CLI unpacks ChatResponse at the call site so `state/` stays free of
+    agent/openrouter imports (CLAUDE.md invariant).
+    """
     with SASession(engine) as db:
         max_ord = db.exec(
             select(func.coalesce(func.max(Turn.ordinal), 0)).where(Turn.scene_id == scene_id)
@@ -158,10 +165,10 @@ def record_turn(
             ordinal=next_ord,
             player_input=player_input,
             narration=narration,
-            model=chat_response.model,
-            prompt_tokens=chat_response.prompt_tokens,
-            completion_tokens=chat_response.completion_tokens,
-            finish_reason=chat_response.finish_reason,
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            finish_reason=finish_reason,
         )
         db.add(turn)
         db.commit()
