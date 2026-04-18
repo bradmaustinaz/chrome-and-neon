@@ -65,9 +65,7 @@ def test_list_campaigns_shows_each_with_active_marker(data_env: Path) -> None:
     assert "first-run" in result.output
     assert "second-run" in result.output
     # Active marker — we'll look for '*' next to the active slug.
-    active_line = next(
-        line for line in result.output.splitlines() if "second-run" in line
-    )
+    active_line = next(line for line in result.output.splitlines() if "second-run" in line)
     assert "*" in active_line
 
 

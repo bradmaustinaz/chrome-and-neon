@@ -46,12 +46,14 @@ class _FakeChat:
         temperature: float | None = None,
         max_tokens: int | None = None,
     ) -> ChatResponse:
-        self.calls.append({
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        })
+        self.calls.append(
+            {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+            }
+        )
         return ChatResponse(content=self.content, model=model)
 
 

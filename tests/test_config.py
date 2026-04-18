@@ -57,12 +57,18 @@ def test_models_config_rejects_missing_role(tmp_path: Path) -> None:
     # Missing "summarizer"
     p = tmp_path / "models.toml"
     p.write_text(
-        '\n'.join([
-            "[roles.dm]", 'model = "test/dm"',
-            "[roles.npc]", 'model = "test/npc"',
-            "[roles.validator]", 'model = "test/v"',
-            "[roles.embedder]", 'model = "test/e"',
-        ]),
+        "\n".join(
+            [
+                "[roles.dm]",
+                'model = "test/dm"',
+                "[roles.npc]",
+                'model = "test/npc"',
+                "[roles.validator]",
+                'model = "test/v"',
+                "[roles.embedder]",
+                'model = "test/e"',
+            ]
+        ),
         encoding="utf-8",
     )
     with pytest.raises(ValidationError):
@@ -124,13 +130,21 @@ def test_settings_load_with_injected_env() -> None:
 def test_settings_load_accepts_custom_paths(tmp_path: Path) -> None:
     models_p = tmp_path / "models.toml"
     models_p.write_text(
-        '\n'.join([
-            "[roles.dm]", 'model = "custom/dm"',
-            "[roles.npc]", 'model = "custom/npc"',
-            "[roles.validator]", 'model = "custom/v"', "temperature = 0.0",
-            "[roles.summarizer]", 'model = "custom/s"',
-            "[roles.embedder]", 'model = "custom/e"',
-        ]),
+        "\n".join(
+            [
+                "[roles.dm]",
+                'model = "custom/dm"',
+                "[roles.npc]",
+                'model = "custom/npc"',
+                "[roles.validator]",
+                'model = "custom/v"',
+                "temperature = 0.0",
+                "[roles.summarizer]",
+                'model = "custom/s"',
+                "[roles.embedder]",
+                'model = "custom/e"',
+            ]
+        ),
         encoding="utf-8",
     )
     campaign_p = tmp_path / "campaign.toml"

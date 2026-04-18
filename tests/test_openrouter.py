@@ -82,9 +82,7 @@ def test_chat_unpacks_openai_response() -> None:
         assert result.completion_tokens == 34
         assert result.finish_reason == "stop"
 
-        MockOpenAI.assert_called_once_with(
-            api_key="sk-test", base_url=DEFAULT_BASE_URL
-        )
+        MockOpenAI.assert_called_once_with(api_key="sk-test", base_url=DEFAULT_BASE_URL)
 
 
 def test_chat_converts_messages_to_dicts() -> None:
@@ -130,9 +128,7 @@ def test_chat_handles_missing_content() -> None:
     """Some models can return null content on tool-call completions; treat as empty string."""
     with patch("chrome_and_neon.openrouter.OpenAI") as MockOpenAI:
         inner = MagicMock()
-        choice = SimpleNamespace(
-            message=SimpleNamespace(content=None), finish_reason="tool_calls"
-        )
+        choice = SimpleNamespace(message=SimpleNamespace(content=None), finish_reason="tool_calls")
         usage = SimpleNamespace(prompt_tokens=1, completion_tokens=0)
         inner.chat.completions.create.return_value = SimpleNamespace(
             choices=[choice], model="m", usage=usage

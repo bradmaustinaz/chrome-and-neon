@@ -19,8 +19,7 @@ from chrome_and_neon.agents.dm import DMAgent, DMRequest
 from chrome_and_neon.openrouter import ChatMessage, OpenRouterClient
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("CHROME_NEON_RUN_SMOKE") != "1"
-    or not os.environ.get("OPENROUTER_API_KEY"),
+    os.environ.get("CHROME_NEON_RUN_SMOKE") != "1" or not os.environ.get("OPENROUTER_API_KEY"),
     reason="Set CHROME_NEON_RUN_SMOKE=1 and OPENROUTER_API_KEY to run smoke tests.",
 )
 
