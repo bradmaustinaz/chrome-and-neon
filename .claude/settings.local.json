@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(uv --version)",
+      "Bash(pip --version)",
+      "Bash(pipx --version)",
+      "Bash(where python *)",
+      "Bash(pip install *)",
+      "Bash(\"C:/Users/Bradley/AppData/Roaming/Python/Python314/Scripts/uv.exe\" --version)"
+    ]
+  }
+}

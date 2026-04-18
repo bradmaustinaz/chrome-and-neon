@@ -1,0 +1,23 @@
+# Game-wide defaults. A campaign can override any of these in its own state.
+
+[validator]
+# Maximum retries when the validator rejects a DM/NPC output.
+# After exhaustion, the orchestrator surfaces a developer-visible error —
+# it does NOT fall back to unvalidated output.
+max_retries = 3
+
+[rag]
+# Number of chunks returned per retrieval call.
+top_k = 6
+# Collections auto-created under data/campaigns/<id>/chroma/ and data/rulebooks/chroma/.
+
+[memory]
+# Trigger a summarizer pass when the live scene transcript exceeds this token count.
+summarize_scene_after_tokens = 4000
+# Keep the last N full-fidelity scene summaries in the DM's hot context; older ones
+# are retrieved via embedding search only.
+hot_scene_summaries = 4
+
+[session]
+# When true, the summarizer rolls episodic → semantic memory at session end.
+consolidate_on_end = true
