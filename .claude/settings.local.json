@@ -6,7 +6,18 @@
       "Bash(pipx --version)",
       "Bash(where python *)",
       "Bash(pip install *)",
-      "Bash(\"C:/Users/Bradley/AppData/Roaming/Python/Python314/Scripts/uv.exe\" --version)"
+      "Bash(\"C:/Users/Bradley/AppData/Roaming/Python/Python314/Scripts/uv.exe\" --version)",
+      "Bash(\"C:/Users/Bradley/AppData/Roaming/Python/Python314/Scripts/uv.exe\" sync *)",
+      "Bash(\"C:/Users/Bradley/AppData/Roaming/Python/Python314/Scripts/uv.exe\" run *)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/Bradley/AppData/Local/Temp/add_uv_to_path.ps1\")",
+      "Bash(uv run *)",
+      "Bash(\"C:/Python314/python.exe\" --version)",
+      "Read(//c/Python314/**)",
+      "Read(//e/Claude Code/**)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/Bradley/AppData/Local/Temp/find_handles.ps1\")",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/Bradley/AppData/Local/Temp/find_cwd.ps1\")",
+      "Bash(grep -c \"E:\\\\\\\\\\\\\\\\Claude Code\\\\\\\\\\\\\\\\Chrome & Neon\" \"C:/Users/Bradley/.claude/plans/this-is-a-new-transient-bear.md\")",
+      "Bash(uv sync *)"
     ]
   }
 }

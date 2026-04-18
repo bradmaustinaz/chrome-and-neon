@@ -1,0 +1,107 @@
+"""OpenRouter client wrapper.
+
+Thin wrapper around the openai SDK with `base_url` pointed at OpenRouter.
+No per-provider SDKs anywhere in the codebase — every model goes through here.
+
+Design principle: agents don't import this module directly. They accept a
+`ChatFn` protocol matching `OpenRouterClient.chat`, so tests can pass a mock
+and never touch the network.
+"""
+
+from __future__ import annotations
+
+from typing import Protocol
+
+from openai import OpenAI
+from pydantic import BaseModel, Field
+
+__all__ = [
+    "ChatFn",
+    "ChatMessage",
+    "ChatResponse",
+    "OpenRouterClient",
+]
+
+
+DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
+
+
+class ChatMessage(BaseModel):
+    """Single message in a chat completion request."""
+
+    role: str  # "system" | "user" | "assistant" | "tool"
+    content: str
+
+
+class ChatResponse(BaseModel):
+    """Normalized chat completion response."""
+
+    content: str
+    model: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    finish_reason: str | None = None
+
+
+class ChatFn(Protocol):
+    """Protocol for something that does a single chat completion turn.
+
+    `OpenRouterClient.chat` matches this shape. Tests pass a callable with
+    the same signature to avoid real network calls.
+    """
+
+    def __call__(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> ChatResponse: ...
+
+
+class OpenRouterClient(BaseModel):
+    """OpenRouter HTTP client backed by the openai SDK."""
+
+    api_key: str = Field(min_length=1)
+    base_url: str = DEFAULT_BASE_URL
+    app_name: str = "chrome-and-neon"
+    referer: str | None = None  # OpenRouter dashboard attribution
+
+    model_config = {"arbitrary_types_allowed": True}
+
+    def _client(self) -> OpenAI:
+        # openai.OpenAI auto-honors the `base_url` override for OpenRouter.
+        return OpenAI(api_key=self.api_key, base_url=self.base_url)
+
+    def _extra_headers(self) -> dict[str, str]:
+        headers = {"X-Title": self.app_name}
+        if self.referer:
+            headers["HTTP-Referer"] = self.referer
+        return headers
+
+    def chat(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> ChatResponse:
+        """One chat completion turn. No retries (caller wraps)."""
+        resp = self._client().chat.completions.create(
+            model=model,
+            messages=[{"role": m.role, "content": m.content} for m in messages],  # type: ignore[misc]
+            temperature=temperature,
+            max_tokens=max_tokens,
+            extra_headers=self._extra_headers(),
+        )
+        choice = resp.choices[0]
+        usage = resp.usage
+        return ChatResponse(
+            content=choice.message.content or "",
+            model=resp.model,
+            prompt_tokens=usage.prompt_tokens if usage else 0,
+            completion_tokens=usage.completion_tokens if usage else 0,
+            finish_reason=choice.finish_reason,
+        )
