@@ -10,6 +10,11 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$HOME/
 LOG="$HOME/ingest-all.log"
 SCRIPT="$HOME/chrome-and-neon/ingest-all.sh"
 
+# Sync the Linux-side clone with the Windows-side source. The two are
+# separate git working copies pointing at the same commits; edits made on
+# Windows don't reach the Linux venv's imports until we pull.
+( cd "$HOME/chrome-and-neon" && git pull --ff-only 2>&1 | tail -3 )
+
 rm -f "$LOG" /tmp/ingest-*.log
 
 # Use setsid to create a new session detached from the wsl.exe process,
