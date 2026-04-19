@@ -27,6 +27,9 @@ data/logs/*
 !data/logs/.gitkeep
 data/chroma/
 
+# Agent/session state (Claude Code scratch files that land in repo root)
+.claude/
+
 # OS / editor
 .DS_Store
 Thumbs.db
