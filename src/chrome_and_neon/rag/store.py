@@ -88,3 +88,30 @@ class RulebookStore:
 
     def count(self) -> int:
         return int(self._collection.count())
+
+    def get_book_file_hash(self, book: str) -> str | None:
+        """Return the `file_hash` stamped on this book's chunks, or None.
+
+        None is returned when:
+        - No chunks exist for `book` (book never ingested), or
+        - Chunks exist but none have `file_hash` metadata (legacy chunks
+          from before this feature existed).
+
+        Implementation: scan up to `limit` chunks for `book` and return
+        the first `file_hash` found. This tolerates mixed state (some
+        chunks with hash, some without — e.g. a partial re-ingest after
+        the feature shipped). Pre-filtering via Chroma `where` on
+        `file_hash` would be nicer but Chroma's operator semantics on
+        missing fields are inconsistent across versions, so we scan.
+        """
+        result = self._collection.get(
+            where={"book": book},
+            limit=200,
+            include=["metadatas"],
+        )
+        metadatas = result.get("metadatas") or []
+        for m in metadatas:
+            stored = m.get("file_hash")
+            if stored:
+                return str(stored)
+        return None

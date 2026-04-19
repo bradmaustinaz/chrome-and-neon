@@ -93,3 +93,62 @@ class TestDeleteByBook:
         store = RulebookStore.open(tmp_path)
         store.delete_by_book("NotThere")  # must not raise
         assert store.count() == 0
+
+
+class TestGetBookFileHash:
+    def test_returns_none_when_book_missing(self, tmp_path: Path) -> None:
+        store = RulebookStore.open(tmp_path)
+        assert store.get_book_file_hash("Nowhere") is None
+
+    def test_returns_none_when_chunks_lack_file_hash_metadata(
+        self, tmp_path: Path
+    ) -> None:
+        """Legacy chunks ingested before file_hash existed must not error."""
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        store.upsert(
+            ids=["a"],
+            embeddings=embedder.embed_batch(["x"]),
+            documents=["x"],
+            metadatas=[{"book": "Legacy", "page": 1, "chunk_type": "rules"}],
+        )
+        assert store.get_book_file_hash("Legacy") is None
+
+    def test_returns_stored_hash(self, tmp_path: Path) -> None:
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        store.upsert(
+            ids=["a", "b"],
+            embeddings=embedder.embed_batch(["x", "y"]),
+            documents=["x", "y"],
+            metadatas=[
+                {
+                    "book": "Core",
+                    "page": 1,
+                    "chunk_type": "rules",
+                    "file_hash": "deadbeef" * 2,
+                },
+                {
+                    "book": "Core",
+                    "page": 2,
+                    "chunk_type": "rules",
+                    "file_hash": "deadbeef" * 2,
+                },
+            ],
+        )
+        assert store.get_book_file_hash("Core") == "deadbeef" * 2
+
+    def test_different_books_isolated(self, tmp_path: Path) -> None:
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        store.upsert(
+            ids=["a", "b"],
+            embeddings=embedder.embed_batch(["x", "y"]),
+            documents=["x", "y"],
+            metadatas=[
+                {"book": "A", "page": 1, "chunk_type": "rules", "file_hash": "aaaa"},
+                {"book": "B", "page": 1, "chunk_type": "rules", "file_hash": "bbbb"},
+            ],
+        )
+        assert store.get_book_file_hash("A") == "aaaa"
+        assert store.get_book_file_hash("B") == "bbbb"

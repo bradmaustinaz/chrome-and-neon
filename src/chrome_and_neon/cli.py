@@ -56,7 +56,7 @@ def ingest(
     """Ingest a rulebook PDF into the RAG store."""
     from chrome_and_neon.config import Settings
     from chrome_and_neon.rag.embedder import OllamaEmbedder
-    from chrome_and_neon.rag.ingest import ingest_pdf
+    from chrome_and_neon.rag.ingest import BookContentChangedError, ingest_pdf
     from chrome_and_neon.rag.store import RulebookStore
 
     valid_types = {"rules", "lore", "adventure", "npc_dossier", "solo_rules"}
@@ -83,18 +83,26 @@ def ingest(
         api_key=emb_cfg.api_key,
     )
     store = RulebookStore.open(settings.env.chrome_neon_data_dir)
-    report = ingest_pdf(
-        pdf_path=pdf,
-        book=book,
-        chunk_type=type,  # type: ignore[arg-type]  # validated above
-        embedder=embedder,
-        store=store,
-        replace=replace,
-    )
-    typer.echo(
-        f"Ingested {report.chunks_upserted} chunks from {report.book} "
-        f"({report.pages} pages) in {report.elapsed_s:.1f}s"
-    )
+    try:
+        report = ingest_pdf(
+            pdf_path=pdf,
+            book=book,
+            chunk_type=type,  # type: ignore[arg-type]  # validated above
+            embedder=embedder,
+            store=store,
+            replace=replace,
+        )
+    except BookContentChangedError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    if report.skipped:
+        typer.echo(f"Already ingested {report.book} (same file hash) — nothing to do.")
+    else:
+        typer.echo(
+            f"Ingested {report.chunks_upserted} chunks from {report.book} "
+            f"({report.pages} pages) in {report.elapsed_s:.1f}s"
+        )
 
 
 @app.command("rag-query")

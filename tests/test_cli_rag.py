@@ -120,6 +120,37 @@ class TestIngestCli:
         store = RulebookStore.open(data_env)
         assert store.count() == 1
 
+    def test_skip_prints_already_ingested_on_same_bytes(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        pdf = data_env / "fake.pdf"
+        pdf.write_bytes(b"unchanged content")
+        runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
+
+        r2 = runner.invoke(
+            app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"]
+        )
+        assert r2.exit_code == 0, r2.output
+        assert "already ingested" in r2.output.lower()
+
+    def test_changed_pdf_without_replace_errors_with_hint(
+        self,
+        data_env: Path,
+        stub_embedder: None,
+        stub_chunker: list[RawChunk],
+    ) -> None:
+        pdf = data_env / "fake.pdf"
+        pdf.write_bytes(b"v1 content")
+        runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
+
+        pdf.write_bytes(b"v2 different content entirely")
+        r = runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
+        assert r.exit_code != 0
+        assert "--replace" in r.output
+
 
 class TestRagQueryCli:
     def test_prints_citations_with_book_page_section(

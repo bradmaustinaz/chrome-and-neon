@@ -8,11 +8,18 @@ from __future__ import annotations
 
 from chrome_and_neon.rag.chunker import RawChunk, chunk_pdf
 from chrome_and_neon.rag.embedder import Embedder, OllamaEmbedder, StubEmbedder
-from chrome_and_neon.rag.ingest import ChunkMetadata, ChunkType, IngestReport, ingest_pdf
+from chrome_and_neon.rag.ingest import (
+    BookContentChangedError,
+    ChunkMetadata,
+    ChunkType,
+    IngestReport,
+    ingest_pdf,
+)
 from chrome_and_neon.rag.query import Citation, query
 from chrome_and_neon.rag.store import RulebookStore
 
 __all__ = [
+    "BookContentChangedError",
     "ChunkMetadata",
     "ChunkType",
     "Citation",

@@ -212,3 +212,148 @@ class TestIngestErrors:
         assert report.chunks_upserted == 0
         assert report.pages == 0
         assert store.count() == 0
+
+
+class TestFileHashCaching:
+    """File-hash short-circuit: don't re-do work for unchanged PDFs."""
+
+    def test_first_ingest_stamps_file_hash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chunker(monkeypatch, _fake_chunks())
+        store = RulebookStore.open(tmp_path)
+        pdf = _make_pdf(tmp_path)
+        ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=StubEmbedder(dim=16),
+            store=store,
+        )
+        stored_hash = store.get_book_file_hash("Core")
+        assert stored_hash is not None
+        assert len(stored_hash) >= 16  # sha256 prefix
+
+    def test_re_ingest_same_file_skips(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chunker(monkeypatch, _fake_chunks())
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        pdf = _make_pdf(tmp_path)
+
+        r1 = ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+        )
+        assert r1.skipped is False
+        assert r1.chunks_upserted == 3
+
+        # Second call, identical PDF bytes → skipped
+        r2 = ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+        )
+        assert r2.skipped is True
+        assert r2.chunks_upserted == 0
+        # Store unchanged (still 3 chunks)
+        assert store.count() == 3
+
+    def test_changed_pdf_raises_without_replace(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from chrome_and_neon.rag.ingest import BookContentChangedError
+
+        _patch_chunker(monkeypatch, _fake_chunks())
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        pdf = _make_pdf(tmp_path, "core.pdf")
+        pdf.write_bytes(b"version 1 content")
+
+        ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+        )
+
+        # Same path, different bytes → different hash → raise
+        pdf.write_bytes(b"version 2 content, totally different")
+        with pytest.raises(BookContentChangedError, match="--replace"):
+            ingest_pdf(
+                pdf_path=pdf,
+                book="Core",
+                chunk_type="rules",
+                embedder=embedder,
+                store=store,
+            )
+
+    def test_replace_bypasses_hash_check_on_content_change(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _patch_chunker(monkeypatch, _fake_chunks())
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+        pdf = _make_pdf(tmp_path, "core.pdf")
+        pdf.write_bytes(b"v1")
+        ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+        )
+
+        pdf.write_bytes(b"v2 completely different content now")
+        r = ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+            replace=True,
+        )
+        assert r.skipped is False
+        assert r.chunks_upserted == 3
+
+    def test_legacy_chunks_without_hash_re_ingest_cleanly(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Chunks ingested before this feature (no file_hash in metadata)
+        should re-ingest without error — the hash check falls through when
+        no prior hash is known."""
+        _patch_chunker(monkeypatch, _fake_chunks())
+        store = RulebookStore.open(tmp_path)
+        embedder = StubEmbedder(dim=16)
+
+        # Simulate legacy chunks: upsert directly without file_hash
+        store.upsert(
+            ids=["legacy-1"],
+            embeddings=embedder.embed_batch(["old content"]),
+            documents=["old content"],
+            metadatas=[
+                {"book": "Core", "page": 1, "chunk_type": "rules"},
+            ],
+        )
+        assert store.get_book_file_hash("Core") is None
+
+        # ingest_pdf should proceed (no skip, no error)
+        pdf = _make_pdf(tmp_path)
+        r = ingest_pdf(
+            pdf_path=pdf,
+            book="Core",
+            chunk_type="rules",
+            embedder=embedder,
+            store=store,
+        )
+        assert r.skipped is False
+        assert r.chunks_upserted == 3
+        # After this run, the hash IS stamped
+        assert store.get_book_file_hash("Core") is not None
