@@ -156,3 +156,43 @@ class TestOllamaEmbedder:
             emb = OllamaEmbedder(base_url="http://localhost:11434/v1", model="m", dim=1024)
             with pytest.raises(ValueError, match="dim mismatch"):
                 emb.embed_batch(["text"])
+
+    def test_truncates_oversize_inputs_by_default(self) -> None:
+        """Safety net: oversize chunks get truncated character-wise before
+        hitting the API, so one rogue chunk can't fail a whole book's batch."""
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+            inner.embeddings.create.return_value = _fake_embeddings_response(1024, 2)
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="m",
+                dim=1024,
+                max_input_chars=100,
+            )
+            short = "x" * 50
+            long = "y" * 500
+            emb.embed_batch([short, long])
+
+            sent = inner.embeddings.create.call_args.kwargs["input"]
+            assert sent[0] == short  # unchanged, under the limit
+            assert len(sent[1]) == 100  # truncated to the cap
+            assert sent[1] == "y" * 100
+
+    def test_max_input_chars_zero_disables_truncation(self) -> None:
+        with patch("chrome_and_neon.rag.embedder.OpenAI") as MockOpenAI:
+            inner = MagicMock()
+            inner.embeddings.create.return_value = _fake_embeddings_response(1024, 1)
+            MockOpenAI.return_value = inner
+
+            emb = OllamaEmbedder(
+                base_url="http://localhost:11434/v1",
+                model="m",
+                dim=1024,
+                max_input_chars=0,
+            )
+            long = "z" * 10000
+            emb.embed_batch([long])
+            sent = inner.embeddings.create.call_args.kwargs["input"]
+            assert sent[0] == long  # not truncated when disabled

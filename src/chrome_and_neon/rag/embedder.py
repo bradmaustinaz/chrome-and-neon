@@ -60,6 +60,15 @@ class OllamaEmbedder:
     Ollama exposes `/v1/embeddings` when given any non-empty API key
     (the default `"ollama"` sentinel works). We reuse the `openai` SDK
     so the whole codebase routes through one HTTP client pattern.
+
+    `max_input_chars` is a safety net for BERT-class embedders with a
+    fixed context limit (mxbai-embed-large: 512 tokens). Chunker aims
+    to respect the limit, but PDF corner cases occasionally produce a
+    chunk whose real tokenizer-count exceeds the model's cap. Rather
+    than letting one rogue chunk fail an entire book's embed batch,
+    we truncate inputs character-wise before the API call. Default
+    1800 chars ≈ 450 tokens for English prose, safely under 512.
+    Set to 0 to disable truncation.
     """
 
     def __init__(
@@ -70,16 +79,23 @@ class OllamaEmbedder:
         dim: int,
         batch_size: int = 64,
         api_key: str = "ollama",
+        max_input_chars: int = 1800,
     ) -> None:
         self.base_url = base_url
         self.model = model
         self.dim = dim
         self.batch_size = batch_size
+        self.max_input_chars = max_input_chars
         self._client = OpenAI(api_key=api_key, base_url=base_url)
 
     def embed_batch(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
+        if self.max_input_chars > 0:
+            texts = [
+                t if len(t) <= self.max_input_chars else t[: self.max_input_chars]
+                for t in texts
+            ]
         out: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
             chunk = texts[i : i + self.batch_size]

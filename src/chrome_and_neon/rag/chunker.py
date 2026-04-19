@@ -157,14 +157,18 @@ def _resolve_section(
 def chunk_pdf(
     pdf_path: Path,
     *,
-    max_tokens: int = 800,
-    overlap: int = 100,
+    max_tokens: int = 300,
+    overlap: int = 50,
 ) -> list[RawChunk]:
     """Parse + chunk a PDF. Chunks do not span pages.
 
     Args:
         pdf_path: Path to a local PDF file.
-        max_tokens: Approx target chunk size (in ~4-char tokens).
+        max_tokens: Approx target chunk size (in ~4-char tokens). Default 300
+            is conservative for BERT-class embedders like `mxbai-embed-large`
+            (512-token hard cap). Our estimate undercounts on dense prose,
+            so we leave a safety margin — a chunk of "~300 tokens" by our
+            estimate may be ~400 real tokens after the embedder's tokenizer.
         overlap: Approx tokens of tail text carried into the next chunk
             for cross-chunk context. Set to 0 to disable.
 
