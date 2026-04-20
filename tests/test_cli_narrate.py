@@ -27,6 +27,11 @@ def data_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         lambda text, *, chunk_types, top_k: [],
         raising=False,
     )
+    monkeypatch.setattr(
+        "chrome_and_neon.cli._memory_query_fn",
+        lambda text, *, top_k: ([], []),
+        raising=False,
+    )
     return tmp_path
 
 

@@ -6,7 +6,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, ValidationAttempt, slugify
+from chrome_and_neon.state.models import (
+    Campaign,
+    MemoryRecord,
+    Scene,
+    Session,
+    Turn,
+    ValidationAttempt,
+    slugify,
+)
 
 
 class TestSlugify:
@@ -63,6 +71,12 @@ class TestSchemaInstantiation:
         assert t.completion_tokens == 0
         assert t.finish_reason is None
 
+    def test_turn_summarized_at_default_none(self) -> None:
+        # Nullable + indexed flag added for M6 summarizer; default None means
+        # "not yet rolled into a summary".
+        t = Turn(scene_id=1, ordinal=1, narration="x")
+        assert t.summarized_at is None
+
 
 class TestValidationAttempt:
     def test_table_name_and_fields(self) -> None:
@@ -104,3 +118,94 @@ class TestValidationAttempt:
                 reason="x",
                 validator_model="m",
             )
+
+
+class TestMemoryRecord:
+    def test_table_name_and_fields(self) -> None:
+        assert MemoryRecord.__tablename__ == "memory_record"
+        names = {col.name for col in MemoryRecord.__table__.columns}
+        assert names == {
+            "id",
+            "chroma_id",
+            "memory_type",
+            "campaign_slug",
+            "session_id",
+            "scene_id",
+            "turn_id_first",
+            "turn_id_last",
+            "subject",
+            "fact_category",
+            "observation_kind",
+            "npc_id",
+            "superseded_by_id",
+            "text",
+            "embedding_model",
+            "created_at",
+        }
+
+    def test_episodic_minimal(self) -> None:
+        # Episodic records only need the universally-required fields; all
+        # the per-type narrowing fields stay None.
+        m = MemoryRecord(
+            chroma_id="ep-abc123",
+            memory_type="episodic",
+            campaign_slug="neon-dreams",
+            text="The party met Maya at the Chrome Den.",
+            embedding_model="mxbai-embed-large",
+        )
+        assert m.id is None
+        assert m.subject is None
+        assert m.fact_category is None
+        assert m.observation_kind is None
+        assert m.npc_id is None
+        assert m.superseded_by_id is None
+        assert isinstance(m.created_at, datetime)
+        assert m.created_at.tzinfo is UTC
+
+    def test_semantic_with_fact_category(self) -> None:
+        m = MemoryRecord(
+            chroma_id="se-def456",
+            memory_type="semantic",
+            campaign_slug="neon-dreams",
+            subject="Maya Chen",
+            fact_category="npc",
+            text="Maya Chen runs a ripperdoc clinic in Watson.",
+            embedding_model="mxbai-embed-large",
+        )
+        assert m.memory_type == "semantic"
+        assert m.subject == "Maya Chen"
+        assert m.fact_category == "npc"
+        assert m.observation_kind is None
+        assert m.npc_id is None
+
+    def test_npc_observation(self) -> None:
+        m = MemoryRecord(
+            chroma_id="np-ghi789",
+            memory_type="npc",
+            campaign_slug="neon-dreams",
+            npc_id="maya-chen",
+            observation_kind="about_pc",
+            subject="maya-chen",
+            text="The PC paid in eddies, didn't haggle.",
+            embedding_model="mxbai-embed-large",
+        )
+        assert m.memory_type == "npc"
+        assert m.npc_id == "maya-chen"
+        assert m.observation_kind == "about_pc"
+        assert m.subject == "maya-chen"
+        assert m.fact_category is None
+
+    def test_supersession_field(self) -> None:
+        # Supersession is by chroma_id (string), NOT a DB foreign key —
+        # Chroma is the source of truth for vector identity.
+        m = MemoryRecord(
+            chroma_id="se-newer",
+            memory_type="semantic",
+            campaign_slug="neon-dreams",
+            subject="Maya Chen",
+            fact_category="npc",
+            superseded_by_id="se-newest",
+            text="Maya Chen owes the PC a favor.",
+            embedding_model="mxbai-embed-large",
+        )
+        assert m.superseded_by_id == "se-newest"

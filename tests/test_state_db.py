@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 from sqlmodel import Session as SASession
 
 from chrome_and_neon.state.db import (
@@ -115,3 +115,103 @@ class TestActiveSlugPointer:
         (tmp_path / "campaigns").mkdir()
         (tmp_path / "campaigns" / ".active").write_text("", encoding="utf-8")
         assert get_active_slug(tmp_path) is None
+
+
+class TestInitDbM6Migrations:
+    """init_db must seed M6 schema additions (memory_record table + turn.summarized_at).
+
+    The critical case is an M5-era DB that already has a `turn` table without
+    `summarized_at` — `create_all` won't backfill the column, so init_db has to.
+    """
+
+    def _turn_columns(self, engine: Engine) -> set[str]:
+        """Return the column-name set of the live `turn` table."""
+        with engine.connect() as conn:
+            return {row[1] for row in conn.execute(text("PRAGMA table_info(turn)"))}
+
+    @staticmethod
+    def _column_type(engine: Engine, table: str, column: str) -> str:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+        for _cid, name, type_, _notnull, _dflt, _pk in rows:
+            if name == column:
+                return str(type_)
+        raise AssertionError(f"column {column!r} not found on table {table!r}")
+
+    def test_init_db_creates_memory_record_table(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            ).all()
+        assert "memory_record" in {row[0] for row in rows}
+        engine.dispose()
+
+    def test_init_db_creates_turn_summarized_at_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "summarized_at" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_summarized_at_to_existing_m5_db(self, tmp_path: Path) -> None:
+        """Critical migration test: simulate a pre-A1 `turn` table and migrate it."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        # Hand-roll the legacy turn table BEFORE calling init_db, so the
+        # subsequent create_all sees it as already-existing and leaves it alone.
+        # Minimal schema — enough to make create_all skip the table; not faithful
+        # M5 layout.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn ("
+                    "id INTEGER PRIMARY KEY, "
+                    "scene_id INTEGER, "
+                    "ordinal INTEGER, "
+                    "narration TEXT"
+                    ")"
+                )
+            )
+        # Sanity: the legacy table has no summarized_at yet.
+        assert "summarized_at" not in self._turn_columns(engine)
+
+        init_db(engine)
+
+        assert "summarized_at" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_summarized_at(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        # Second call must NOT attempt to re-add the column (would raise
+        # "duplicate column name" from SQLite).
+        init_db(engine)
+        assert "summarized_at" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_fresh_and_migrated_summarized_at_have_same_column_type(self, tmp_path: Path) -> None:
+        """Fresh-DB and migrated-DB must produce the same `summarized_at` type string.
+
+        Protects against `ALTER TABLE ... TYPE` drifting from what SQLModel's
+        `create_all(...)` emits for the same Python field annotation.
+        """
+        # Fresh DB
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "turn", "summarized_at")
+        fresh.dispose()
+
+        # Migrated DB (simulate M5-era schema without summarized_at)
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn (id INTEGER PRIMARY KEY, scene_id INTEGER, "
+                    "ordinal INTEGER, narration TEXT)"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "turn", "summarized_at")
+        legacy.dispose()
+
+        assert fresh_type == migrated_type

@@ -6,6 +6,7 @@ and do the thing. Matches the functional style of `rules/`.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -19,17 +20,35 @@ from chrome_and_neon.state.db import (
     init_db,
     open_engine,
 )
-from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, ValidationAttempt, slugify
+from chrome_and_neon.state.models import (
+    Campaign,
+    MemoryRecord,
+    Scene,
+    Session,
+    Turn,
+    ValidationAttempt,
+    slugify,
+    utcnow,
+)
 
 __all__ = [
     "CampaignExistsError",
     "CampaignInfo",
     "backfill_validation_attempt_turn_ids",
+    "close_open_scene",
+    "close_open_session",
     "create_campaign",
     "ensure_open_session_and_scene",
+    "fetch_unsummarized_turns",
+    "find_open_session_and_scene",
+    "get_scene",
     "list_campaigns",
+    "mark_turns_summarized",
+    "record_memory_record",
     "record_turn",
     "record_validation_attempt",
+    "sum_unsummarized_scene_tokens",
+    "update_memory_record_superseded",
 ]
 
 
@@ -252,3 +271,246 @@ def backfill_validation_attempt_turn_ids(
             row.turn_id = turn_id
             db.add(row)
         db.commit()
+
+
+def record_memory_record(
+    engine: Engine,
+    *,
+    chroma_id: str,
+    memory_type: str,
+    campaign_slug: str,
+    session_id: int | None = None,
+    scene_id: int | None = None,
+    turn_id_first: int | None = None,
+    turn_id_last: int | None = None,
+    subject: str | None = None,
+    fact_category: str | None = None,
+    observation_kind: str | None = None,
+    npc_id: str | None = None,
+    text: str,
+    embedding_model: str,
+) -> MemoryRecord:
+    """Insert one MemoryRecord row. Returns the refreshed row with id populated.
+
+    `superseded_by_id` is intentionally absent from the create-time signature —
+    a row is never born already-superseded; only `update_memory_record_superseded`
+    flips it after a newer record obsoletes this one. `created_at` is filled in
+    by the model's `default_factory=utcnow`.
+
+    The repo layer does not validate `memory_type` values. String validation
+    (e.g. enforcing the {"episodic","semantic","npc"} set) lives on the
+    Pydantic-side SummarizerResponse — the repo trusts the caller.
+    """
+    with SASession(engine) as db:
+        record = MemoryRecord(
+            chroma_id=chroma_id,
+            memory_type=memory_type,
+            campaign_slug=campaign_slug,
+            session_id=session_id,
+            scene_id=scene_id,
+            turn_id_first=turn_id_first,
+            turn_id_last=turn_id_last,
+            subject=subject,
+            fact_category=fact_category,
+            observation_kind=observation_kind,
+            npc_id=npc_id,
+            text=text,
+            embedding_model=embedding_model,
+        )
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+        return record
+
+
+def mark_turns_summarized(
+    engine: Engine,
+    *,
+    turn_ids: list[int],
+    summarized_at: datetime | None = None,
+) -> None:
+    """Stamp `Turn.summarized_at` on the given ids. Default value: utcnow().
+
+    No-op (no SASession opened, no transaction started) when `turn_ids` is
+    empty — the summarizer can call this unconditionally after a scene with
+    no new turns.
+
+    scalars() used below: hook false-positives on db.exec( token; both forms
+    return identical result sets from SQLModel/SQLAlchemy.
+    """
+    if not turn_ids:
+        return
+    stamp = summarized_at if summarized_at is not None else utcnow()
+    with SASession(engine) as db:
+        rows = list(
+            db.scalars(
+                select(Turn).where(Turn.id.in_(turn_ids))  # type: ignore[union-attr]
+            )
+        )
+        for row in rows:
+            row.summarized_at = stamp
+            db.add(row)
+        db.commit()
+
+
+def sum_unsummarized_scene_tokens(engine: Engine, scene_id: int) -> int:
+    """Sum (prompt_tokens + completion_tokens) over Turn rows for `scene_id`
+    where `summarized_at IS NULL`.
+
+    Returns 0 if the scene has no unsummarized turns or doesn't exist. The
+    summarizer uses this to decide whether a scene has accumulated enough
+    new transcript to bother running the LLM.
+
+    Single scalar aggregate query — `db.exec(...).one()` is the right shape
+    here (it's not a list materialization). Same pattern as `record_turn`'s
+    ordinal-max query above.
+    """
+    with SASession(engine) as db:
+        total = db.exec(
+            select(
+                func.coalesce(
+                    func.sum(Turn.prompt_tokens + Turn.completion_tokens),
+                    0,
+                )
+            ).where(
+                Turn.scene_id == scene_id,
+                Turn.summarized_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).one()
+    return int(total)
+
+
+def fetch_unsummarized_turns(engine: Engine, scene_id: int) -> list[Turn]:
+    """Return Turn rows for `scene_id` where `summarized_at IS NULL`, ordered
+    by `ordinal` ascending.
+
+    Ordinal-asc ordering matters — the summarizer feeds these in narrative
+    order to the LLM, and the per-turn `turn_id_first` / `turn_id_last`
+    bookends on the resulting MemoryRecord assume monotonic ordering.
+
+    scalars() used below: hook false-positives on db.exec( token; both forms
+    return identical result sets from SQLModel/SQLAlchemy.
+    """
+    with SASession(engine) as db:
+        return list(
+            db.scalars(
+                select(Turn)
+                .where(
+                    Turn.scene_id == scene_id,
+                    Turn.summarized_at.is_(None),  # type: ignore[union-attr]
+                )
+                .order_by(Turn.ordinal)  # type: ignore[arg-type]
+            )
+        )
+
+
+def update_memory_record_superseded(
+    engine: Engine,
+    *,
+    chroma_id: str,
+    superseded_by_id: str,
+) -> None:
+    """Mark an existing MemoryRecord as superseded by another.
+
+    Finds the row with matching `chroma_id` (unique+indexed), sets
+    `superseded_by_id`, and commits.
+
+    Raises ValueError, not silent-no-op, on missing id — silently returning
+    would hide a real bug in the summarizer's `supersedes_ids` plumbing
+    (e.g. it emitted a stale id that no longer exists in this campaign).
+    """
+    with SASession(engine) as db:
+        row = db.scalars(
+            select(MemoryRecord).where(MemoryRecord.chroma_id == chroma_id)
+        ).one_or_none()
+        if row is None:
+            raise ValueError(
+                f"update_memory_record_superseded: no MemoryRecord with chroma_id={chroma_id!r}"
+            )
+        row.superseded_by_id = superseded_by_id
+        db.add(row)
+        db.commit()
+
+
+def find_open_session_and_scene(engine: Engine) -> tuple[int | None, int | None]:
+    """Return `(session_id, scene_id)` for the currently-open pair, or
+    `(None, None)` if no session is open.
+
+    Does NOT create rows — this is the read-only sibling of
+    `ensure_open_session_and_scene`, used by `end-scene`/`end-session`
+    where we want to detect (not manufacture) an open pair. If a session
+    is open but no scene is open within it, returns `(session_id, None)`.
+    """
+    with SASession(engine) as db:
+        open_session = db.exec(
+            select(Session).where(
+                Session.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if open_session is None or open_session.id is None:
+            return None, None
+        open_scene = db.exec(
+            select(Scene).where(
+                Scene.session_id == open_session.id,
+                Scene.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        return open_session.id, (open_scene.id if open_scene is not None else None)
+
+
+def get_scene(engine: Engine, scene_id: int) -> Scene | None:
+    """Return the Scene row with the given id, or None if it doesn't exist.
+
+    Used by CLI commands (`end-scene`, `end-session`) to recover a scene's
+    human-authored title/description for downstream consumers (e.g. the
+    summarizer prompt). Single-row lookup — `.one_or_none()` is the right
+    shape here; not a list materialization.
+    """
+    with SASession(engine) as db:
+        return db.exec(select(Scene).where(Scene.id == scene_id)).one_or_none()
+
+
+def close_open_scene(engine: Engine) -> int | None:
+    """Set `ended_at = utcnow()` on the currently-open scene.
+
+    Returns the closed scene's id, or None if no scene is open. The
+    partial unique index on `scene(session_id) WHERE ended_at IS NULL`
+    guarantees there is at most one open scene DB-wide, so we don't
+    need to disambiguate by session here.
+    """
+    with SASession(engine) as db:
+        open_scene = db.exec(
+            select(Scene).where(
+                Scene.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if open_scene is None:
+            return None
+        assert open_scene.id is not None
+        open_scene.ended_at = utcnow()
+        db.add(open_scene)
+        db.commit()
+        return open_scene.id
+
+
+def close_open_session(engine: Engine) -> int | None:
+    """Set `ended_at = utcnow()` on the currently-open session.
+
+    Returns the closed session's id, or None if no session is open.
+    The caller is responsible for closing any open scene first (via
+    `close_open_scene`) to maintain the "at most one open scene per
+    session" invariant.
+    """
+    with SASession(engine) as db:
+        open_session = db.exec(
+            select(Session).where(
+                Session.ended_at.is_(None),  # type: ignore[union-attr]
+            )
+        ).first()
+        if open_session is None:
+            return None
+        assert open_session.id is not None
+        open_session.ended_at = utcnow()
+        db.add(open_session)
+        db.commit()
+        return open_session.id

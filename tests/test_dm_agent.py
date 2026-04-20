@@ -6,6 +6,7 @@ import pytest
 
 from chrome_and_neon.agents.base import AgentError
 from chrome_and_neon.agents.dm import SYSTEM_PROMPT, DMAgent, DMRequest
+from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 
 
@@ -73,3 +74,43 @@ def test_dm_request_rejects_empty_scene() -> None:
 
     with pytest.raises(ValidationError):
         DMRequest(scene_description="")
+
+
+# ---------------------------------------------------------------------------
+# D13 — memory_context rendering
+# ---------------------------------------------------------------------------
+
+
+def _mk_citation(text: str, *, memory_type: str) -> MemoryCitation:
+    return MemoryCitation(
+        text=text,
+        memory_type=memory_type,
+        scene_id=1,
+        turn_id_first=None,
+        turn_id_last=None,
+        subject=None,
+        created_at_iso="2026-01-01T00:00:00+00:00",
+        score=0.9,
+    )
+
+
+def test_build_messages_renders_memory_context_when_non_empty() -> None:
+    agent = DMAgent(chat_fn=_FakeChat(""), model="m")
+    req = DMRequest(
+        scene_description="Alley.",
+        memory_context=[
+            _mk_citation("Rain started.", memory_type="episodic"),
+            _mk_citation("Maya owes the PC a favor.", memory_type="semantic"),
+        ],
+    )
+    msgs = agent.build_messages(req)
+    user = msgs[1].content
+    assert "ESTABLISHED CANON:" in user
+    assert "1. [episodic] Rain started." in user
+    assert "2. [semantic] Maya owes the PC a favor." in user
+
+
+def test_build_messages_omits_canon_block_when_empty() -> None:
+    agent = DMAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(DMRequest(scene_description="Alley."))
+    assert "ESTABLISHED CANON:" not in msgs[1].content

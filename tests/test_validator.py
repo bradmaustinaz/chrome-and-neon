@@ -15,6 +15,7 @@ from chrome_and_neon.agents.validator import (
     ValidatorRequest,
     ValidatorResponse,
 )
+from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 from chrome_and_neon.rag.query import Citation
 
@@ -258,3 +259,78 @@ def test_validator_build_messages_handles_empty_rag_context() -> None:
     msgs = agent.build_messages(req)
     user = msgs[1].content.lower()
     assert "(none" in user or "no rules" in user
+
+
+# --- M6/C11: canon_contradiction category + canon_context field ----------
+
+
+def test_canon_contradiction_category_in_enum() -> None:
+    assert RejectionCategory.CANON_CONTRADICTION.value == "canon_contradiction"
+
+
+def test_canon_contradiction_round_trips() -> None:
+    text = (
+        '{"verdict":{"kind":"fail",'
+        '"category":"canon_contradiction",'
+        '"reason":"DM said Maya has both arms but canon says she lost her left arm.",'
+        '"citation":null}}'
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    result = agent.parse_response(text, _stub_request())
+    assert isinstance(result.verdict, Fail)
+    assert result.verdict.category == RejectionCategory.CANON_CONTRADICTION
+    assert result.verdict.citation is None
+
+
+def test_canon_contradiction_does_not_require_citation() -> None:
+    """Citation-required guard must only fire for RULE_CONTRADICTION."""
+    text = (
+        '{"verdict":{"kind":"fail",'
+        '"category":"canon_contradiction",'
+        '"reason":"DM said Maya has both arms but canon says she lost her left arm.",'
+        '"citation":null}}'
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    # Should NOT raise ValidatorProtocolError despite citation=None.
+    result = agent.parse_response(text, _stub_request())
+    assert isinstance(result.verdict, Fail)
+    assert result.verdict.category == RejectionCategory.CANON_CONTRADICTION
+
+
+def test_build_messages_renders_canon_context_when_present() -> None:
+    canon = MemoryCitation(
+        text="Maya lost her left arm in the 4th Corp War.",
+        memory_type="semantic",
+        scene_id=5,
+        turn_id_first=None,
+        turn_id_last=None,
+        subject="Maya Chen",
+        created_at_iso="2026-04-19T12:00:00Z",
+        score=0.95,
+    )
+    req = ValidatorRequest(
+        scene_description="A ripperdoc clinic.",
+        player_input="I greet Maya.",
+        dm_narration="Maya waves you in with both hands.",
+        rag_context=[],
+        canon_context=[canon],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(req)
+    user = msgs[1].content
+    assert "ESTABLISHED CANON:" in user
+    assert "Maya lost her left arm" in user
+
+
+def test_build_messages_omits_canon_block_when_empty() -> None:
+    req = ValidatorRequest(
+        scene_description="A ripperdoc clinic.",
+        player_input=None,
+        dm_narration="The neon flickers.",
+        rag_context=[],
+        canon_context=[],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(req)
+    user = msgs[1].content
+    assert "ESTABLISHED CANON:" not in user
