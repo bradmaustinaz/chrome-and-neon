@@ -8,7 +8,8 @@ Chroma raw-dict unpacking, sorted by score descending.
 
 Superseded semantic facts are filtered out at query time — callers never
 see records whose `superseded_by_id` is a non-empty string. (The facts
-remain in Chroma for audit and potential chain-walking in later work.)
+remain in Chroma for audit; chain-walking back to the original is a
+possible future feature but not implemented here.)
 """
 
 from __future__ import annotations
@@ -38,10 +39,16 @@ class MemoryCitation:
     subclass/discriminated variant of Citation — the two citation types
     are kept separate to avoid coupling the rulebook RAG to memory
     internals.
+
+    `chroma_id` is the deterministic record id (also the SQLite mirror
+    key). It's what the summarizer's `supersedes_ids` must quote to
+    mark a fact as superseded — the orchestrator translates LLM-emitted
+    handles back to real `chroma_id`s before calling the writer.
     """
 
     text: str
     memory_type: str  # "episodic" | "semantic" | "npc"
+    chroma_id: str
     scene_id: int | None
     turn_id_first: int | None  # None when not tied to a turn span
     turn_id_last: int | None  # None when not tied to a turn span
@@ -135,6 +142,7 @@ def _build_citations(raw: dict[str, Any], *, memory_type: str) -> list[MemoryCit
             MemoryCitation(
                 text=str(doc),
                 memory_type=memory_type,
+                chroma_id=str(_id),
                 scene_id=_maybe_int(meta.get("scene_id")),
                 turn_id_first=_maybe_int(meta.get("turn_id_first")),
                 turn_id_last=_maybe_int(meta.get("turn_id_last")),

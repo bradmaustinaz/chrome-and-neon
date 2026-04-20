@@ -59,6 +59,7 @@ def test_dm_contradicting_canon_is_rejected_with_canon_contradiction(tmp_path: P
         canon_fact = MemoryCitation(
             text="Maya lost her left arm in the 4th Corp War.",
             memory_type="semantic",
+            chroma_id="sem_maya_arm_v1",
             scene_id=None,
             turn_id_first=None,
             turn_id_last=None,

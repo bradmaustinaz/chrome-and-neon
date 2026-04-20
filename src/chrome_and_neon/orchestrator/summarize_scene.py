@@ -8,8 +8,8 @@
 3. Queries semantic memory to seed the summarizer with candidate facts
    that might be superseded this scene.
 4. Invokes the summarizer agent.
-5. Translates the LLM's `supersedes_ids` (which contain handle strings
-   the prompt showed it) back to real chroma_ids.
+5. Validates the LLM's `supersedes_ids` against the candidate set it was
+   actually shown (dropping hallucinated ids).
 6. Writes the response via `memory.writer.apply_summarizer_response`.
 7. Marks the summarized turns so they don't get re-summarized.
 
@@ -30,7 +30,6 @@ from chrome_and_neon.agents.summarizer import (
     TurnRecord,
 )
 from chrome_and_neon.memory import semantic as memory_semantic
-from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.memory.store import CampaignMemoryStore
 from chrome_and_neon.memory.writer import (
     SemanticFactInput,
@@ -111,7 +110,11 @@ def maybe_summarize_scene(
         embedder=embedder,
         store=memory_store,
     )
-    handle_to_chroma_id = _build_handle_map(candidates)
+    # The summarizer prompt shows the LLM each candidate's real `chroma_id`
+    # in brackets, and `supersedes_ids` is expected to quote those ids back
+    # verbatim. We validate against the set of ids actually shown so a
+    # hallucinated id can't corrupt the supersede chain.
+    known_chroma_ids = {c.chroma_id for c in candidates}
 
     request = SummarizerRequest(
         scene_description=scene_description,
@@ -121,21 +124,12 @@ def maybe_summarize_scene(
     )
     response = summarizer_agent.invoke(request)
 
-    # Translate LLM handles -> real chroma_ids. The prompt showed the LLM
-    # `[id=subject|YYYY-MM-DD]` style handles; real chroma_ids aren't in
-    # MemoryCitation. We look up each handle in the map built above.
-    # Unknown handles are silently dropped rather than raising -- the LLM
-    # may have hallucinated a candidate we never gave it. In M6 the map
-    # is intentionally empty (see `_build_handle_map`), so all supersedes_ids
-    # are dropped; the TODO there tracks the M6-v2 fix.
+    # Validate each supersedes_id against the candidate set. Unknown ids are
+    # silently dropped -- the LLM occasionally invents identifiers and we
+    # do not want a hallucinated id to flag a real fact as superseded.
     translated_facts: list[SemanticFactInput] = []
     for fact in response.semantic_facts:
-        real_ids: list[str] = []
-        for handle in fact.supersedes_ids:
-            real_id = handle_to_chroma_id.get(handle)
-            if real_id is None:
-                continue
-            real_ids.append(real_id)
+        real_ids = [cid for cid in fact.supersedes_ids if cid in known_chroma_ids]
         translated_facts.append(fact.model_copy(update={"supersedes_ids": real_ids}))
 
     # Capture `now` once so every memory record written in this scene share
@@ -168,35 +162,3 @@ def maybe_summarize_scene(
     return report
 
 
-def _build_handle_map(candidates: list[MemoryCitation]) -> dict[str, str]:
-    """Build {prompt_handle -> chroma_id} for supersession id translation.
-
-    PROBLEM: `MemoryCitation` (A7) doesn't carry `chroma_id` -- Chroma
-    returned it in `ids` but `_build_citations` dropped the field. Without
-    it, we can't translate the LLM-emitted handle strings in
-    `supersedes_ids` back to real chroma_ids that
-    `apply_summarizer_response` needs.
-
-    The plan's non-goals explicitly list "No dedup / merge across similar
-    semantic facts. Supersession is the only consolidation primitive." --
-    i.e. losing the supersession signal is survivable for M6. So D12 ships
-    with an empty handle map: every `supersedes_ids` the LLM emits is
-    dropped. The underlying semantic facts still land in Chroma + SQLite
-    correctly; a superseded-in-spirit row just isn't flagged in metadata.
-
-    TODO (M6-v2): extend `MemoryCitation` with `chroma_id` (A7 change)
-    so this function can return a useful map. Two shapes that would work:
-    (a) add `chroma_id: str` to the dataclass, updating `_build_citations`
-        to pass it through from Chroma's `ids` list;
-    (b) add a sibling query function that returns
-        `list[tuple[str, MemoryCitation]]` (chroma_id + citation) so the
-        public API of MemoryCitation stays narrow.
-    Option (a) is simpler but ripples through A7 tests; option (b) is a
-    narrower change. Either way, plumb the real id through here and use
-    `agents.summarizer._format_candidate_id` (or a real id substitution)
-    to build the handles. See the `D12 PROTOCOL NOTE` inside
-    `agents.summarizer.SummarizerAgent.build_messages` for the matching
-    counterpart note.
-    """
-    _ = candidates  # intentionally unused for M6
-    return {}

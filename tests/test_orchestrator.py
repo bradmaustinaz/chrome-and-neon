@@ -361,6 +361,7 @@ def _mk_citation(
     return MemoryCitation(
         text=text,
         memory_type=memory_type,
+        chroma_id=f"fake-{memory_type}-{hash(text) & 0xFFFF:04x}",
         scene_id=scene_id,
         turn_id_first=None,
         turn_id_last=None,

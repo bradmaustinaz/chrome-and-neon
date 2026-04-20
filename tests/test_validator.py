@@ -301,6 +301,7 @@ def test_build_messages_renders_canon_context_when_present() -> None:
     canon = MemoryCitation(
         text="Maya lost her left arm in the 4th Corp War.",
         memory_type="semantic",
+        chroma_id="sem_maya_arm",
         scene_id=5,
         turn_id_first=None,
         turn_id_last=None,

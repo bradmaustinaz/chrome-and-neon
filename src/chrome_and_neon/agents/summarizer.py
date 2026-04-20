@@ -154,19 +154,11 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
         )
 
     def build_messages(self, request: SummarizerRequest) -> list[ChatMessage]:
-        # D12 PROTOCOL NOTE: MemoryCitation (from memory.query) does NOT carry
-        # `chroma_id`. That means the handles we render into the prompt below
-        # (via `_format_candidate_id`) are NOT real chroma_ids -- they're
-        # human/LLM-readable disambiguators built from (subject, created_at).
-        # The orchestrator (D12) is responsible for:
-        #   (a) fetching candidates together with their chroma_ids,
-        #   (b) substituting real handles (e.g. `sem_1`, `sem_2`, ...) into
-        #       both the prompt and the mapping table,
-        #   (c) translating the LLM's returned `supersedes_ids` handle strings
-        #       back to real chroma_ids before calling
-        #       `apply_summarizer_response`.
-        # This agent stays ignorant of chroma_ids by design: memory.query is
-        # the citation consumer, not the summarizer.
+        # Each candidate is rendered with its real `chroma_id` in brackets.
+        # When the LLM emits `supersedes_ids`, it should quote those ids
+        # verbatim. The orchestrator validates each quoted id against the
+        # candidate set before applying the supersession -- hallucinated ids
+        # are silently dropped.
         turn_lines = [
             f"Turn {t.ordinal}:\n"
             f"  Player: {t.player_input or '(scene opening -- no player input)'}\n"
@@ -177,7 +169,7 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
 
         if request.existing_fact_candidates:
             cand_lines = [
-                f"{i}. [id={_format_candidate_id(c)}] ({c.subject or '<no subject>'}) {c.text}"
+                f"{i}. [id={c.chroma_id}] ({c.subject or '<no subject>'}) {c.text}"
                 for i, c in enumerate(request.existing_fact_candidates, start=1)
             ]
             cand_block = "\n".join(cand_lines)
@@ -212,19 +204,3 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
             ) from exc
         except ValueError as exc:
             raise SummarizerProtocolError(f"Summarizer returned non-JSON content: {exc}") from exc
-
-
-def _format_candidate_id(c: MemoryCitation) -> str:
-    """Format a short handle for one existing-fact candidate in the prompt.
-
-    `MemoryCitation` doesn't carry `chroma_id` (that's a Chroma result-dict
-    field unpacked away by `memory.query`), so this function produces a
-    `(subject | created_at_date)` pair that's stable enough per campaign
-    to let the LLM disambiguate candidates in its `supersedes_ids` output.
-
-    The orchestrator (D12) will replace this handle scheme with real
-    chroma_ids once it owns the candidate-fetch path end to end; see
-    the D12 PROTOCOL NOTE inside `build_messages` above.
-    """
-    parts = [c.subject or "?", c.created_at_iso[:10] if c.created_at_iso else "?"]
-    return "|".join(parts)
