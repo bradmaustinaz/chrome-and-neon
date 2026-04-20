@@ -101,6 +101,7 @@ def _seed_turn(
     narration: str,
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
+    speaker_npc_slug: str | None = None,
 ) -> Turn:
     return record_turn(
         engine,
@@ -110,6 +111,7 @@ def _seed_turn(
         model="dm-model",
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        speaker_npc_slug=speaker_npc_slug,
     )
 
 
@@ -535,5 +537,59 @@ class TestSupersedesTranslation:
                     select(MemoryRecord).where(MemoryRecord.chroma_id == prior_id)
                 ).one()
             assert prior_row.superseded_by_id is None
+        finally:
+            engine.dispose()
+
+    def test_summarizer_sees_npc_speaker_attribution(self, tmp_path: Path) -> None:
+        """F10: Turn.speaker_npc_slug flows into TurnRecord.speaker_npc_slug so
+        the summarizer prompt labels NPC-voiced turns."""
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="The alley is quiet.",
+                prompt_tokens=2000,
+                completion_tokens=2000,
+            )
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input="Maya, you got my chip?",
+                narration='"Took you long enough, choom."',
+                prompt_tokens=500,
+                completion_tokens=500,
+                speaker_npc_slug="maya",
+            )
+
+            chat = _ScriptedChat(
+                [
+                    _happy_summary_json(
+                        episodic="The PC met Maya in the alley.",
+                        semantic_facts=[],
+                        npc_observations=[],
+                    )
+                ]
+            )
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="A rainy alley.",
+                threshold=4000,
+            )
+
+            # The summarizer got the prompt with NPC attribution on turn 2.
+            assert len(chat.messages_seen) == 1
+            user_msg = chat.messages_seen[0][1].content
+            assert "Turn 1:" in user_msg
+            assert "Turn 2 (NPC maya):" in user_msg
         finally:
             engine.dispose()

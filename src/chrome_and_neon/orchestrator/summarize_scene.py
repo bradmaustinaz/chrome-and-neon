@@ -93,6 +93,7 @@ def maybe_summarize_scene(
             ordinal=t.ordinal,
             player_input=t.player_input,
             narration=t.narration,
+            speaker_npc_slug=t.speaker_npc_slug,
         )
         for t in turns
     ]

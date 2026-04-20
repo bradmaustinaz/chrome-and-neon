@@ -35,11 +35,16 @@ class TurnRecord(BaseModel):
     The summarizer doesn't need the SQLModel `Turn` type -- just the
     conversational content. Using a plain Pydantic model keeps this
     module decoupled from state/.
+
+    `speaker_npc_slug` (M7 F9): None = DM narration (pre-M7 default); a slug
+    = this turn was an NPC's dialog. The prompt renders "Turn N (NPC <slug>):"
+    when set so the summarizer attributes dialog correctly.
     """
 
     ordinal: int = Field(ge=1)
     player_input: str | None
     narration: str = Field(min_length=1)
+    speaker_npc_slug: str | None = None
 
 
 class SummarizerRequest(BaseModel):
@@ -97,6 +102,11 @@ SUMMARIZER_SYSTEM_PROMPT = (
     "   about_pc | about_world | about_self\n"
     "   Emit an observation only when a named NPC had a meaningful interaction\n"
     "   with the PC or formed an impression this scene.\n"
+    "\n"
+    "NPC-VOICED TURNS: lines prefixed with `Turn N (NPC <slug>):` are that NPC's\n"
+    "own dialog (the DM delegated the line to them). Attribute such dialog to\n"
+    "that NPC in your episodic summary, and consider it first-hand evidence\n"
+    "when emitting `npc_observations` about that slug.\n"
     "\n"
     "Output JSON only, matching this schema exactly:\n"
     "\n"
@@ -159,10 +169,16 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
         # verbatim. The orchestrator validates each quoted id against the
         # candidate set before applying the supersession -- hallucinated ids
         # are silently dropped.
+        # M7 F9: label NPC-voiced turns as "Turn N (NPC <slug>):" so the
+        # summarizer attributes dialog to the right NPC.
         turn_lines = [
-            f"Turn {t.ordinal}:\n"
-            f"  Player: {t.player_input or '(scene opening -- no player input)'}\n"
-            f"  DM: {t.narration}"
+            (
+                f"Turn {t.ordinal} (NPC {t.speaker_npc_slug}):\n"
+                if t.speaker_npc_slug is not None
+                else f"Turn {t.ordinal}:\n"
+            )
+            + f"  Player: {t.player_input or '(scene opening -- no player input)'}\n"
+            + f"  DM: {t.narration}"
             for t in request.turns
         ]
         turns_block = "\n\n".join(turn_lines)

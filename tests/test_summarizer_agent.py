@@ -132,6 +132,47 @@ def test_build_messages_handles_empty_candidates() -> None:
     assert "(none" in user
 
 
+# --- M7 F9: speaker attribution for NPC turns --------------------------
+
+
+def test_build_messages_attributes_npc_turns(self=None) -> None:
+    """When a TurnRecord has speaker_npc_slug set, render 'Turn N (NPC slug):'."""
+    turns = [
+        TurnRecord(ordinal=1, player_input=None, narration="The alley is quiet."),
+        TurnRecord(
+            ordinal=2,
+            player_input="I approach.",
+            narration='"Took you long enough, choom."',
+            speaker_npc_slug="maya",
+        ),
+        TurnRecord(
+            ordinal=3,
+            player_input=None,
+            narration="The rain picks up.",
+        ),
+    ]
+    req = _stub_request(turns=turns)
+    agent = SummarizerAgent(chat_fn=_fake_chat(""), model="m")
+    user = agent.build_messages(req)[1].content
+    assert "Turn 1:" in user
+    assert "Turn 2 (NPC maya):" in user
+    assert "Turn 3:" in user
+
+
+def test_system_prompt_documents_npc_attribution() -> None:
+    from chrome_and_neon.agents.summarizer import SUMMARIZER_SYSTEM_PROMPT
+
+    assert "NPC" in SUMMARIZER_SYSTEM_PROMPT
+    # Must describe the (NPC <slug>) prefix convention.
+    assert "(NPC" in SUMMARIZER_SYSTEM_PROMPT
+
+
+def test_turn_record_default_speaker_is_none() -> None:
+    """Pre-M7 callers pass no speaker_npc_slug; default must stay None."""
+    t = TurnRecord(ordinal=1, player_input=None, narration="x")
+    assert t.speaker_npc_slug is None
+
+
 # --- parse_response ----------------------------------------------------
 
 
