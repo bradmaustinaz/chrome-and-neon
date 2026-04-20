@@ -1,7 +1,8 @@
 """Chroma persistent-client wrapper for per-campaign memory.
 
 One Chroma dir per campaign at `<data_dir>/campaigns/<slug>/chroma/` with
-three lazy-created collections inside:
+three collections — `episodic`, `semantic`, `npc_memory` — created upfront
+on `open()`:
 
 - `episodic`    — scene summaries and per-turn observations.
 - `semantic`    — canonical world facts (DM canon — validator treats as truth).
@@ -27,9 +28,11 @@ __all__ = ["CampaignMemoryStore"]
 class CampaignMemoryStore:
     """Per-campaign memory storage across three Chroma collections.
 
-    Instantiate via `CampaignMemoryStore.open(data_dir, slug)`. Collections
-    are created on first access; reopening an existing campaign's store is
-    a no-op for already-created collections.
+    Instantiate via `CampaignMemoryStore.open(data_dir, slug)`. All three
+    collections are created upfront on open so that callers (and tests)
+    can call `count_*()` or `query_*()` immediately. Reopening an existing
+    campaign's store is a no-op — `get_or_create_collection` returns the
+    existing handle.
     """
 
     EPISODIC = "episodic"
