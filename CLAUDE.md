@@ -17,7 +17,11 @@ cp .env.example .env                       # add OPENROUTER_API_KEY
 uv run chrome-and-neon                     # launch TUI
 uv run chrome-and-neon new-campaign <name>
 uv run chrome-and-neon list-campaigns
-uv run chrome-and-neon narrate "<scene>" --player "<input>"   # one DM turn
+uv run chrome-and-neon seed-npc <slug> --name "..." --role <role> --dossier "..."
+uv run chrome-and-neon list-npcs
+uv run chrome-and-neon narrate "<scene>" --player "<input>"   # one DM turn (+ any NPC lines the DM delegates)
+uv run chrome-and-neon end-scene                              # flush-summarize + close scene
+uv run chrome-and-neon end-session                            # cascade end-scene, close session
 
 # RAG
 uv run chrome-and-neon ingest <pdf> --book "<Label>" --type <chunk_type>  # --replace to force
@@ -27,7 +31,7 @@ uv run chrome-and-neon rag-query "<text>" --type rules --type lore --top-k 5
 uv run pytest                              # full suite
 uv run pytest tests/test_combat.py -k crit # single test / pattern
 uv run ruff check . && uv run ruff format .
-uv run mypy src/chrome_and_neon/rules src/chrome_and_neon/state src/chrome_and_neon/memory
+uv run mypy src/chrome_and_neon/rules src/chrome_and_neon/state src/chrome_and_neon/memory src/chrome_and_neon/agents src/chrome_and_neon/orchestrator
 ```
 
 ## Architecture: three layers, one direction
@@ -59,11 +63,14 @@ Pure Python, zero LLM imports. All Cyberpunk RED mechanics live here:
 
 Every agent is a Pydantic-typed function. Every request and response has a schema — no free-form JSON parsing.
 
-- `agents/base.py` — `Agent[Req, Resp]` generic base: typed build_messages / parse_response / invoke, chat_fn injected for testability.
-- `agents/dm.py` — narrates scenes, requests checks, delegates dialog to NPCs.
-- `agents/validator.py` — **M5, next.** Checks DM/NPC output against rules engine and canon. Returns `Pass` or `Fail(reason)`; orchestrator re-prompts on fail up to `validator.max_retries` (config/campaign.toml). **The player never sees rejected output.**
-- `agents/npc.py` — **M7.** Factory spawning per-NPC instances with their own memory scope.
-- `agents/summarizer.py` — **M6.** Post-scene, condenses transcript into episodic + semantic + per-NPC memory.
+- `agents/base.py` — `Agent[Req, Resp]` generic base: typed build_messages / parse_response / invoke, chat_fn injected for testability. Exposes `strip_json_fences()` for JSON-mode parsers.
+- `agents/dm.py` — **shipped M2, extended M6/M7.** Narrates scenes, requests checks. Emits a JSON envelope `{narration, delegated_lines[]}`; each delegated line names a seeded NPC slug whose own agent voices the dialog.
+- `agents/validator.py` — **shipped M5.** Checks DM/NPC output against rules engine and canon. Returns `Pass` or `Fail(reason)`; orchestrator re-prompts on fail up to `validator.max_retries` (config/campaign.toml). `speaker_mode` is `"dm"` or `"npc"`; in NPC mode the canon pool additionally includes that NPC's own prior observations. **The player never sees rejected output.**
+- `agents/npc.py` — **shipped M7.** Factory `build_npc_agent(npc, chat_fn, role_defaults)` spawns per-NPC instances. Each call receives the DM's narration + delegation context + the NPC's own character memory; emits `{dialog, stage_direction?, self_observation?}`.
+- `agents/summarizer.py` — **shipped M6, extended M7.** Post-scene, condenses transcript into episodic + semantic + per-NPC memory. Receives `seeded_npcs[]` so it emits `npc_observations.npc_id` values only from the canonical slug set.
+- `orchestrator/run_dm_turn.py` — one DM turn end-to-end: memory query, DM invoke with retry, validator, on pass fan out one `run_npc_turn` per `delegated_line`, then summarizer.
+- `orchestrator/run_npc_turn.py` — one NPC-voiced Turn at the DM's delegation; mirrors the DM retry loop; writes optional `self_observation` to character memory.
+- `orchestrator/summarize_scene.py` — scene-end summarizer trigger; belts-and-braces filters on hallucinated supersedes_ids and npc_ids.
 
 Model selection per role lives in `config/models.toml`:
 
@@ -111,7 +118,7 @@ Rulebook PDFs under `data/rulebooks/` are ingested via `chrome-and-neon ingest`.
 
 **Ingest is idempotent.** On re-ingest, `ingest_pdf` compares the PDF's sha256 to the stored `file_hash` and skips re-chunking unchanged files. Use `--replace` to force re-ingest (rewrites all chunks for that book). If the file hash changes, the CLI raises `BookContentChangedError` and refuses silent overwrite — pass `--replace` explicitly.
 
-Chroma: one global collection for rulebooks at `$CHROME_NEON_DATA_DIR/chroma/`; per-campaign collections for world lore land in M6.
+Chroma: one global collection for rulebooks at `$CHROME_NEON_DATA_DIR/chroma/`; per-campaign `episodic` / `semantic` / `npc_memory` collections at `data/campaigns/<slug>/chroma/` (shipped M6).
 
 The validator uses RAG to cite rules when rejecting DM output. The DM uses RAG for flavor and canon grounding.
 
@@ -137,6 +144,9 @@ Textual app. Zero game logic — subscribes to orchestrator events, renders. Scr
 - **Retries are bounded.** Validator retry limit (default 3) lives in `config/campaign.toml`. After exhaustion, surface a developer-visible error; do NOT fall back to unvalidated output.
 - **One SQLite DB + one Chroma dir per campaign**, under `data/campaigns/<campaign_id>/`. This is the backup unit.
 - **Windows UTF-8 stdout.** `cli.py` reconfigures stdout/stderr to UTF-8 with `errors="replace"` on Windows — rulebook glyphs (▶, em-dash, smart quotes) crash cp1252. Any new entry point needs the same guard.
+- **JSON-mode agents must tolerate markdown fences.** Haiku via OpenRouter wraps its output in ` ```json ... ``` ` roughly 1 in 3 calls despite `response_format={"type":"json_object"}`. Use `agents.base.strip_json_fences` in every JSON-mode `parse_response`. Idempotent on clean JSON. Discovered during M7 smoke.
+- **LLMs hallucinate slugs/IDs from display names.** When an agent must emit a stable identifier (NPC slug, chroma_id, etc.), belt-and-braces: (a) pass the canonical list into the prompt so the model can quote it back, and (b) filter hallucinated values at dispatch time. See `orchestrator.summarize_scene` (seeded_slug_set + supersedes_ids) and `orchestrator.run_dm_turn` (pre-validator delegated_line slug check).
+- **Orchestrator paths that call `chat_fn` directly** (bypassing `agent.invoke()` to retain raw completion text on parse error) must forward `agent.response_format`. Hard-coding `response_format=None` silently drops JSON mode — the model falls back to best-effort prose. Fixed in M7 G13 for the DM path.
 
 ## Build milestones
 
@@ -147,22 +157,39 @@ Per-milestone plan files live under `C:\Users\Bradley\.claude\plans\`.
 - **M2** — OpenRouter client + agents base + trivial DM agent. ✅ shipped.
 - **M3** — SQLite persistence (Campaign / Session / Scene / Turn). ✅ shipped.
 - **M4** — RAG ingest + query with marker-pdf + local Ollama embedder. ✅ shipped.
-- **M5** — Validator + retry loop. **Critical milestone. ← next.**
-- **M6** — Memory layer (episodic / semantic / per-NPC).
-- **M7** — NPC agents.
-- **M8** — Netrunning + Role abilities.
+- **M5** — Validator + retry loop. ✅ shipped.
+- **M6** — Memory layer (episodic / semantic / per-NPC). ✅ shipped.
+- **M7** — NPC agents. ✅ shipped.
+- **M8** — Netrunning + Role abilities. **← next.**
 - **M9** — TUI.
 - **M10** — Character creation + lifepath.
 
 When working on a milestone, do NOT leak scope into later ones. If a refactor you want touches a later-milestone module, stop and plan it separately.
 
+### M7 known gaps (candidate M7.5 / future work)
+
+Scope-honest non-goals from the M7 plan, plus live-verify gaps from smoke. Don't silently fix these under an M8 branch — either call them out in a plan or leave them.
+
+- **DM can still voice seeded NPCs inline.** The DM's system prompt instructs it to delegate named-NPC dialog via `delegated_lines`, but the validator does not enforce this (would need fuzzy attribution detection: "is this quoted speech attributable to a seeded NPC?"). Play may show redundant voice from both DM inline + delegated NPC. Tighten if it surfaces.
+- **No NPC→NPC dialog.** DM can delegate multiple lines per turn to different NPCs, but NPCs don't address each other — all lines are framed as directed at the PC.
+- **No NPC-initiated actions.** NPCs respond only when the DM delegates; they don't drive scenes.
+- **No lazy NPC auto-creation from DM mentions.** `seed-npc` is the only creation path. Summarizer-emitted observations for unseeded slugs are silently dropped at dispatch (intentional — keeps memory clean).
+- **All seeded NPCs visible to the DM every turn.** No per-scene presence tracking; `DMRequest.seeded_npcs` is the full campaign list. Campaigns with many NPCs will bloat the DM prompt.
+- **No NPC retirement / soft-delete** for when an NPC dies or leaves play. `DELETE FROM npc` by hand for now.
+- **Live-verify gaps from M7 smoke** (never exercised against live OpenRouter):
+  - Canon-contradiction rejection for NPC dialog (would require an NPC to contradict dossier/semantic canon).
+  - Multi-NPC delegation in one DM turn (smoke only seeded one NPC).
+  - `NPC.model_override` / `NPC.temperature_override` resolution through `build_npc_agent`.
+  - Cross-turn memory-retrieval quality: does a second Maya turn's `memory_context` reliably surface the prior turn's `self_observation`? (Mechanics verified in unit tests; retrieval relevance in live play is unverified.)
+
 ## Adding a new agent role
 
 1. Define request/response Pydantic schemas in `agents/<role>.py`.
-2. Subclass `agents.base.Agent`.
+2. Subclass `agents.base.Agent`. If JSON-mode, apply `strip_json_fences(text)` in `parse_response` before `model_validate_json` (see Conventions).
 3. Add the role to `config/models.toml`.
 4. Add validator coverage for its outputs.
-5. Wire into the orchestrator only after the validator handles its output type.
+5. Wire into the orchestrator only after the validator handles its output type. If the orchestrator calls `chat_fn` directly (to retain raw text on parse error), forward `agent.response_format` — don't hard-code None.
+6. If the agent emits identifiers from a bounded set (slugs, chroma_ids, enum values), pass the canonical set into the prompt AND filter hallucinated values at dispatch (see M7 summarizer seeding for the template).
 
 ## Adding a new sourcebook
 
