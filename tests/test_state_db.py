@@ -390,3 +390,40 @@ class TestInitDbM7_5Migrations:
         legacy.dispose()
 
         assert fresh_type == migrated_type
+
+    def test_init_db_creates_npc_personality_notes_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "personality_notes" in self._npc_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_personality_notes_to_existing_npc_table(self, tmp_path: Path) -> None:
+        """Pre-M7.5-personality `npc` tables lack personality_notes; migrate."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE npc ("
+                    "id INTEGER PRIMARY KEY, "
+                    "slug VARCHAR(100) UNIQUE, "
+                    "name VARCHAR(200), "
+                    "role VARCHAR(100), "
+                    "pronouns VARCHAR(40), "
+                    "dossier_text TEXT, "
+                    "model_override VARCHAR(200), "
+                    "temperature_override FLOAT, "
+                    "created_at DATETIME"
+                    ")"
+                )
+            )
+        assert "personality_notes" not in self._npc_columns(engine)
+        init_db(engine)
+        assert "personality_notes" in self._npc_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_personality_notes(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        init_db(engine)
+        assert "personality_notes" in self._npc_columns(engine)
+        engine.dispose()

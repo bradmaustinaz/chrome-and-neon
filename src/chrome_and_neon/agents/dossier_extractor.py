@@ -43,20 +43,28 @@ class DossierExtractRequest(BaseModel):
 
 
 class DossierExtractResponse(BaseModel):
-    """Typed list of semantic facts extracted from the dossier.
+    """Two-tier extraction output: identity canon + DM-facing tone guidance.
 
-    Each fact reuses `SemanticFactInput` so downstream writers accept the
+    `facts` -- identity-level semantic facts that become validator-enforced
+    canon. Each reuses `SemanticFactInput` so downstream writers accept the
     same shape the summarizer emits. `supersedes_ids` is always empty at
-    seed time -- there is no prior canon to supersede.
+    seed time (no prior canon to supersede).
 
-    `facts` is REQUIRED in the output JSON (no default) so that a response
-    missing the key fails as malformed rather than silently returning zero
-    facts -- that would silently skip dossier extraction on protocol drift.
-    An empty list is fine (and valid for a trivial dossier) as long as the
-    key is explicitly present.
+    `personality_notes` -- one short prose paragraph capturing mannerisms,
+    speech patterns, attitudes, emotional default, address habits, typical
+    mood. This is tone guidance the DM reads every turn via the
+    AVAILABLE NAMED NPCs block. NOT canon: the validator does not enforce
+    it, so the NPC has room to surprise and other NPCs can use universal
+    slang (e.g. "choom") without triggering canon_contradiction.
+
+    Both keys are REQUIRED in the output JSON (no defaults): a response
+    missing either fails as malformed so protocol drift surfaces instead
+    of silently losing one of the two buckets. Empty values (empty list,
+    empty string) are valid when a dossier is thin.
     """
 
     facts: list[SemanticFactInput]
+    personality_notes: str
 
 
 class DossierExtractorProtocolError(AgentError):
@@ -74,27 +82,30 @@ DOSSIER_EXTRACTOR_SYSTEM_PROMPT = """You are the dossier extractor for a \
 single-player Cyberpunk RED game.
 
 You receive one NPC's dossier prose plus structured metadata (name, role,
-pronouns) and produce a list of typed canonical facts that will be written
-to the campaign's semantic memory. These facts become ESTABLISHED CANON
-from the moment the NPC is seeded -- the validator enforces them on every
-subsequent DM and NPC turn, rejecting any narration that contradicts a
-canon fact.
+pronouns). You emit TWO buckets of output that route to different systems:
 
-Because this output becomes an enforcement constraint on every future
-scene, you MUST be conservative. Canon is for IDENTITY-LEVEL facts only.
-Extract only what is physically or factually true of the character.
-Leave PERFORMANCE at the play table -- the DM and the NPC's own agent
-will bring it to life.
+1. `facts` -- identity-level semantic facts that become validator-enforced
+   CANON. The validator rejects any DM or NPC narration that contradicts
+   these. Because this is hard enforcement, only emit facts that would
+   BREAK a scene if contradicted.
+
+2. `personality_notes` -- one short prose paragraph (under ~500 chars)
+   capturing how the NPC comes across at the table: mannerisms, speech
+   patterns, typical mood, attitudes, address habits, emotional defaults.
+   This flows into the DM's AVAILABLE NAMED NPCs block every turn so the
+   DM can narrate the NPC in-character, but it is NOT canon-enforced.
+   The NPC has room to surprise, and other characters can use universal
+   slang (like 'choom' or 'preem') without triggering rejection.
 
 Do NOT invent. Extract only. Do NOT paraphrase claims into stronger
 exclusivity than the dossier states.
 
-IDENTITY-LEVEL FACTS (emit as canon):
+WHAT BELONGS IN `facts` (identity canon):
 - Pronouns (ONE required fact, using the `pronouns` field verbatim,
   phrased as "<Name> uses <pronouns> pronouns.").
-- Cyberware: specific hardware the character has installed (brand, model,
-  location, function). Example: "Maya's left arm is a Militech cyberarm."
-- Gear / weapons the character carries (brand + model when stated).
+- Cyberware: specific hardware installed (brand, model, location, function).
+  Example: "Maya's left arm is a Militech cyberarm."
+- Gear / weapons carried (brand + model when stated).
 - Concrete physical traits: hair color, visible scars, prosthetics,
   distinctive features. Example: "Kai has green hair."
 - Hard history: known dates, events they lived through, corporations
@@ -104,35 +115,39 @@ IDENTITY-LEVEL FACTS (emit as canon):
 - Location and territory: where they live, where they operate.
 - Age, species, notable physiological facts.
 
-PERFORMANCE-LEVEL CONTENT (do NOT emit):
+WHAT BELONGS IN `personality_notes` (DM tone guidance, NOT canon):
 - Speech patterns, dialect, accent, slang habits, address terms.
-  Example: do NOT emit "Rex uses 'choom' or 'preem'" -- 'choom' and
-  'preem' are universal Night City slang, and even personal-signature
-  speech is a voice-direction for the NPC's own agent, not something
-  other characters should be prevented from saying.
+  Example: "Rex is terse, speaks in clipped sentences, calls everyone
+  'choom.'" -- 'choom' is universal NC slang; capturing it as Rex's
+  HABIT here is correct, but do not let it leak into `facts` or the
+  validator will reject other NPCs for using it.
 - Attitudes, preferences, opinions, typical emotional states.
-  Example: do NOT emit "Maya is gruff" or "Kai is enthusiastic" --
-  these are performance tones, not facts the validator should enforce.
-- Mannerisms, body language, tics, habitual gestures. Example: do NOT
-  emit "Maya taps her cyberarm when thinking" -- the NPC's own agent
-  portrays these; the DM should be free to describe them too.
-- Loyalties phrased as personality ("wary of strangers", "loyal to
-  paying clients") -- these are stances, not facts.
+  Example: "Gruff with strangers, loyal to clients who've earned it.
+  Cautious about corp work."
+- Mannerisms, body language, tics, habitual gestures.
+  Example: "Smokes kreteks when thinking. Taps her cyberarm against
+  surfaces absently."
+- Loyalties phrased as personality ("wary of strangers", "loyal to paying
+  clients") -- these are stances, not facts.
 
-A strict test: if contradicting the fact would be SURPRISING or BREAK
-THE SCENE (Maya suddenly has two flesh arms after you just wrote she
-has a cyberarm), it belongs in canon. If contradicting it would be
-MERELY OFF-TONE (Maya is warm and effusive today instead of her usual
-gruff), it's performance -- leave it out.
+THE DISCRIMINATOR (apply to every claim in the dossier):
+- Contradicting the claim would BREAK the scene (Maya suddenly has two
+  flesh arms when canon says cyberarm)? -> `facts`.
+- Contradicting the claim would just be OFF-TONE (Maya is warm and
+  effusive today instead of gruff)? -> `personality_notes`.
 
-Every fact has:
+`personality_notes` should be a single concise paragraph, not a list.
+Write it as you'd brief a human GM: "Gruff and wary. Smokes kreteks.
+Speaks plainly about business; doesn't soften bad news." An empty
+string is valid if the dossier is purely factual with no tone hints.
+
+Every fact in `facts` has:
 - `fact_text`: a single sentence.
 - `subject`: the NPC's display name EXACTLY as provided in the request.
 - `fact_category`: one of `npc | location | faction | favor | event | item | other`.
-  For dossier extraction you will usually emit `npc` (the fact is about the
-  NPC themselves). Use `location` only if the dossier establishes that the
-  NPC controls or resides in a named location that itself matters to the
-  campaign.
+  For dossier extraction you will usually emit `npc`. Use `location`
+  only if the dossier establishes that the NPC controls or resides in a
+  named location that itself matters to the campaign.
 - `supersedes_ids`: always empty at seed time (no prior canon to supersede).
 
 Output strictly valid JSON, matching this schema:
@@ -145,7 +160,8 @@ Output strictly valid JSON, matching this schema:
       "fact_category": "<one of: npc | location | faction | favor | event | item | other>",
       "supersedes_ids": []
     }
-  ]
+  ],
+  "personality_notes": "<one paragraph of tone/manner/attitude, or empty string>"
 }
 
 No prose, no markdown fences, no commentary -- JSON only."""

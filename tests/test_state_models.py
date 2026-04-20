@@ -99,6 +99,7 @@ class TestNPC:
             "name",
             "role",
             "pronouns",
+            "personality_notes",
             "dossier_text",
             "model_override",
             "temperature_override",
@@ -131,9 +132,24 @@ class TestNPC:
             name="Kai",
             role="netrunner",
             pronouns="they/them",
+            personality_notes="Talks fast when stressed; corpo-wary.",
             dossier_text="x",
         )
         assert npc.pronouns == "they/them"
+
+    def test_personality_notes_stored(self) -> None:
+        """personality_notes is DM-side tone guidance, NOT validator canon.
+        Stored verbatim on NPC row, passed to DM prompt via NpcSummary.
+        Empty string is valid (dossier with no personality hints)."""
+        npc = NPC(
+            slug="kai",
+            name="Kai",
+            role="netrunner",
+            pronouns="they/them",
+            personality_notes="",  # trivial dossier yields empty string
+            dossier_text="x",
+        )
+        assert npc.personality_notes == ""
 
     def test_slug_indexed_and_unique(self) -> None:
         col = NPC.__table__.columns["slug"]
@@ -146,6 +162,7 @@ class TestNPC:
             name="Maya Luxembourg",
             role="fixer",
             pronouns="she/her",
+            personality_notes="Gruff and cautious.",
             dossier_text="Runs a shop out of The Afterlife.",
         )
         assert npc.slug == "maya"
@@ -167,6 +184,7 @@ class TestNPC:
             name="Rex 42",
             role="solo",
             pronouns="he/him",
+            personality_notes="",
             dossier_text="An old solo.",
         )
         assert npc.slug == "rex-42"
@@ -177,6 +195,7 @@ class TestNPC:
             name="Rex Chen",
             role="solo",
             pronouns="he/him",
+            personality_notes="",
             dossier_text="x",
             model_override="anthropic/claude-opus-4-7",
             temperature_override=0.5,

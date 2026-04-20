@@ -252,6 +252,7 @@ def run_dm_turn(
                             name=n.name,
                             role=n.role,
                             pronouns=n.pronouns,
+                            personality_notes=n.personality_notes,
                         )
                         for n in seeded_npc_rows
                     ]

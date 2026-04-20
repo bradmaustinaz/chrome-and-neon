@@ -220,6 +220,7 @@ def create_npc(
     role: str,
     pronouns: str,
     dossier_text: str,
+    personality_notes: str = "",
     model_override: str | None = None,
     temperature_override: float | None = None,
 ) -> NPC:
@@ -246,6 +247,7 @@ def create_npc(
             name=name,
             role=role,
             pronouns=pronouns,
+            personality_notes=personality_notes,
             dossier_text=dossier_text,
             model_override=model_override,
             temperature_override=temperature_override,

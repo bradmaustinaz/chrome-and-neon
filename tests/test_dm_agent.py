@@ -194,8 +194,20 @@ def test_build_messages_renders_available_npcs_when_seeded() -> None:
     req = DMRequest(
         scene_description="At The Afterlife.",
         seeded_npcs=[
-            NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer", pronouns="she/her"),
-            NpcSummary(slug="rex", name="Rex Chen", role="solo", pronouns="he/him"),
+            NpcSummary(
+                slug="maya",
+                name="Maya Luxembourg",
+                role="fixer",
+                pronouns="she/her",
+                personality_notes="Gruff; wary of strangers; loyal to repeat clients.",
+            ),
+            NpcSummary(
+                slug="rex",
+                name="Rex Chen",
+                role="solo",
+                pronouns="he/him",
+                personality_notes="Terse, clipped speech. Uses 'choom' and 'preem' casually.",
+            ),
         ],
     )
     msgs = agent.build_messages(req)
@@ -209,6 +221,37 @@ def test_build_messages_renders_available_npcs_when_seeded() -> None:
     assert "Rex Chen" in user
     assert "solo" in user
     assert "he/him" in user
+    # Personality hints flow into the block so the DM can narrate NPCs
+    # in-character (they are NOT in canon_context because they're not
+    # validator-enforced).
+    assert "Gruff" in user
+    assert "wary of strangers" in user
+    assert "Terse, clipped speech" in user
+    assert "'choom'" in user
+
+
+def test_build_messages_omits_personality_line_when_empty() -> None:
+    """Trivial-dossier NPCs can have no personality_notes; the block should
+    not render a dangling 'Tone:' label with an empty string."""
+    agent = DMAgent(chat_fn=_FakeChat(""), model="m")
+    req = DMRequest(
+        scene_description="Scene.",
+        seeded_npcs=[
+            NpcSummary(
+                slug="bob",
+                name="Bob",
+                role="bystander",
+                pronouns="he/him",
+                personality_notes="",
+            )
+        ],
+    )
+    user = agent.build_messages(req)[1].content
+    # Bob's line exists but has no trailing "Tone:" blurb.
+    assert "- bob" in user
+    # Guard against rendering an empty tone label.
+    assert "Tone: \n" not in user
+    assert "Tone: " not in user.split("- bob")[1].split("\n\n")[0] + " "
 
 
 def test_system_prompt_forbids_inventing_npc_details() -> None:

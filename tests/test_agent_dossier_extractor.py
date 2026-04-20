@@ -36,8 +36,8 @@ class _FakeChat:
         return ChatResponse(content=self.content, model=model)
 
 
-def _stub_facts_json(facts: list[dict]) -> str:
-    return json.dumps({"facts": facts})
+def _stub_facts_json(facts: list[dict], personality_notes: str = "") -> str:
+    return json.dumps({"facts": facts, "personality_notes": personality_notes})
 
 
 def _maya_request() -> DossierExtractRequest:
@@ -78,21 +78,19 @@ def test_system_prompt_documents_json_output_and_fact_categories() -> None:
         assert cat in DOSSIER_EXTRACTOR_SYSTEM_PROMPT
 
 
-def test_system_prompt_excludes_mannerisms_and_slang_from_canon() -> None:
-    """M7.5 K: the extractor must emit identity-level facts only, not
-    mannerisms/speech patterns/attitudes. This is what prevents the
-    validator from rejecting Maya saying 'choom' because Rex's dossier
-    happened to mention he uses it (found in deep-m7-v2 smoke)."""
+def test_system_prompt_routes_mannerisms_to_personality_notes_not_canon() -> None:
+    """M7.5 K+: mannerisms/speech patterns/attitudes must NOT land in canon
+    (`facts`), but MUST still be captured as DM-side tone guidance
+    (`personality_notes`). The prompt taxonomy must distinguish both
+    buckets by example."""
     p = DOSSIER_EXTRACTOR_SYSTEM_PROMPT.lower()
-    # Prompt must name "choom" / "preem" as the worked example of what
-    # NOT to extract -- slang is universal NC vocabulary.
+    # Prompt must name "choom" / "preem" as the worked example.
     assert "choom" in p or "slang" in p
-    # Must distinguish performance from identity.
+    # Must distinguish identity from performance and name both output buckets.
     assert "performance" in p or "mannerism" in p
-    # Must name speech patterns / attitudes / mannerisms as the exclusion
-    # class.
     assert "speech" in p or "voice" in p
     assert "attitude" in p or "mood" in p or "tone" in p
+    assert "personality_notes" in p
 
 
 def test_build_messages_passes_all_fields_into_user_content() -> None:
@@ -154,6 +152,33 @@ def test_parse_empty_facts_is_valid() -> None:
     agent = DossierExtractorAgent(chat_fn=chat, model="m")
     resp = agent.invoke(_maya_request())
     assert resp.facts == []
+    assert resp.personality_notes == ""
+
+
+def test_parse_response_emits_personality_notes_separate_from_facts() -> None:
+    """M7.5 K+: the extractor returns TWO buckets -- identity facts (become
+    canon) and personality_notes (DM-side tone guidance, not canon-enforced).
+    Both must round-trip through the parser."""
+    payload = _stub_facts_json(
+        [
+            {
+                "fact_text": "Maya Luxembourg uses she/her pronouns.",
+                "subject": "Maya Luxembourg",
+                "fact_category": "npc",
+                "supersedes_ids": [],
+            },
+        ],
+        personality_notes=(
+            "Gruff and wary of strangers; loyal to clients who've paid their dues. "
+            "Smokes kreteks. Speaks plainly about business."
+        ),
+    )
+    chat = _FakeChat(payload)
+    agent = DossierExtractorAgent(chat_fn=chat, model="m")
+    resp = agent.invoke(_maya_request())
+    assert len(resp.facts) == 1
+    assert "Gruff" in resp.personality_notes
+    assert "kreteks" in resp.personality_notes
 
 
 def test_parse_rejects_malformed_json() -> None:
@@ -164,8 +189,17 @@ def test_parse_rejects_malformed_json() -> None:
 
 
 def test_parse_rejects_wrong_shape() -> None:
-    # Missing `facts` key.
+    # Missing both `facts` and `personality_notes`.
     chat = _FakeChat('{"wrong_key": []}')
+    agent = DossierExtractorAgent(chat_fn=chat, model="m")
+    with pytest.raises(DossierExtractorProtocolError):
+        agent.invoke(_maya_request())
+
+
+def test_parse_rejects_missing_personality_notes_key() -> None:
+    """Both output keys are required in the response schema so protocol
+    drift surfaces rather than silently losing personality guidance."""
+    chat = _FakeChat('{"facts": []}')  # personality_notes missing
     agent = DossierExtractorAgent(chat_fn=chat, model="m")
     with pytest.raises(DossierExtractorProtocolError):
         agent.invoke(_maya_request())

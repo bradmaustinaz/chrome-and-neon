@@ -127,7 +127,13 @@ def maybe_summarize_scene(
     seeded_npc_rows = list_npcs(engine)
     seeded_slug_set = {n.slug for n in seeded_npc_rows}
     seeded_summaries = [
-        NpcSummary(slug=n.slug, name=n.name, role=n.role, pronouns=n.pronouns)
+        NpcSummary(
+            slug=n.slug,
+            name=n.name,
+            role=n.role,
+            pronouns=n.pronouns,
+            personality_notes=n.personality_notes,
+        )
         for n in seeded_npc_rows
     ]
 

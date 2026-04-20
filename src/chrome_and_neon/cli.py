@@ -405,7 +405,9 @@ def seed_npc_cmd(
         )
         sys.exit(1)
 
-    # 2. Create the NPC row.
+    # 2. Create the NPC row (including the personality_notes the extractor
+    # produced -- that's DM tone guidance, stored on the NPC row so every
+    # turn can render it in the AVAILABLE NAMED NPCs block).
     engine = open_engine(data_dir, campaign_slug)
     try:
         create_npc(
@@ -414,6 +416,7 @@ def seed_npc_cmd(
             name=name,
             role=role,
             pronouns=pronouns,
+            personality_notes=extract_response.personality_notes,
             dossier_text=dossier_text,
             model_override=model,
             temperature_override=temperature,

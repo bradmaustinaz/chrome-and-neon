@@ -31,6 +31,7 @@ def test_create_npc_and_fetch_by_slug(tmp_path: Path) -> None:
             name="Maya Luxembourg",
             role="fixer",
             pronouns="she/her",
+            personality_notes="Gruff; wary of strangers.",
             dossier_text="Runs a shop out of The Afterlife.",
         )
         assert npc.id is not None
@@ -59,6 +60,7 @@ def test_create_npc_rejects_duplicate_slug(tmp_path: Path) -> None:
             name="Maya Luxembourg",
             role="fixer",
             pronouns="she/her",
+            personality_notes="",
             dossier_text="x",
         )
         with pytest.raises(IntegrityError):
@@ -87,6 +89,7 @@ def test_create_npc_rejects_empty_pronouns(tmp_path: Path) -> None:
                     name="Anna",
                     role="netrunner",
                     pronouns=bad,
+                    personality_notes="",
                     dossier_text="x",
                 )
     finally:
@@ -105,6 +108,7 @@ def test_create_npc_validates_slug_regex(tmp_path: Path) -> None:
                     name="x",
                     role="y",
                     pronouns="they/them",
+                    personality_notes="",
                     dossier_text="z",
                 )
     finally:
@@ -121,6 +125,7 @@ def test_create_npc_accepts_slug_with_digits_and_hyphens(tmp_path: Path) -> None
             name="Rex 42",
             role="solo",
             pronouns="he/him",
+            personality_notes="",
             dossier_text="x",
         )
         assert npc.slug == "rex-42"
@@ -138,6 +143,7 @@ def test_create_npc_stores_optional_overrides(tmp_path: Path) -> None:
             name="Rex Chen",
             role="solo",
             pronouns="he/him",
+            personality_notes="",
             dossier_text="x",
             model_override="anthropic/claude-opus-4-7",
             temperature_override=0.5,
@@ -173,6 +179,7 @@ def test_list_npcs_sorted_by_slug(tmp_path: Path) -> None:
             name="Rex",
             role="solo",
             pronouns="he/him",
+            personality_notes="",
             dossier_text="x",
         )
         create_npc(
@@ -181,6 +188,7 @@ def test_list_npcs_sorted_by_slug(tmp_path: Path) -> None:
             name="Maya",
             role="fixer",
             pronouns="she/her",
+            personality_notes="",
             dossier_text="x",
         )
         create_npc(
@@ -189,6 +197,7 @@ def test_list_npcs_sorted_by_slug(tmp_path: Path) -> None:
             name="Anna",
             role="netrunner",
             pronouns="they/them",
+            personality_notes="",
             dossier_text="x",
         )
 

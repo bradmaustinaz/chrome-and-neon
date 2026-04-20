@@ -75,6 +75,14 @@ NAMED-NPC DETAILS (canon discipline):
   rather than making something up -- the NPC's own agent knows the dossier.
 - Use each named NPC's declared pronouns verbatim (shown in the AVAILABLE
   NAMED NPCs list). A pronoun mismatch against the list is a rejection.
+- Each NPC line in the AVAILABLE NAMED NPCs section may carry a `Tone:`
+  blurb on the next line describing their typical manner, speech, and
+  mood. This is GUIDANCE for how to narrate them in-character -- not
+  canon. Honor the tone when describing the NPC (a "gruff and wary"
+  fixer doesn't crack jokes on first contact), but the validator does
+  NOT enforce these tones. Characters have room to surprise -- an
+  ordinarily cautious NPC can have a vulnerable moment if the scene
+  earns it.
 
 No prose, no markdown, no commentary outside the JSON object."""
 
@@ -82,15 +90,22 @@ No prose, no markdown, no commentary outside the JSON object."""
 class NpcSummary(BaseModel):
     """One seeded NPC the DM can address via `delegated_lines`.
 
-    `pronouns` (M7.5): the NPC's canonical pronouns as declared at seed
-    time. Rendered in the AVAILABLE NAMED NPCs block so the DM doesn't
-    have to guess (and so pronoun drift becomes a canon_contradiction).
+    `pronouns` (M7.5): canonical pronouns declared at seed time. Rendered
+    in the block so the DM doesn't guess and so pronoun drift becomes a
+    canon_contradiction.
+
+    `personality_notes` (M7.5 K+): DM-side tone guidance (mannerisms,
+    speech patterns, attitudes). NOT canon-enforced -- the validator
+    ignores these. Empty string is valid. See
+    `agents.dossier_extractor.DOSSIER_EXTRACTOR_SYSTEM_PROMPT` for the
+    taxonomy that routes dossier content into this bucket vs `facts`.
     """
 
     slug: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=200)
     role: str = Field(min_length=1, max_length=100)
     pronouns: str = Field(min_length=1, max_length=40)
+    personality_notes: str = Field(default="", max_length=800)
 
 
 class DelegatedLine(BaseModel):
@@ -189,9 +204,14 @@ class DMAgent(Agent[DMRequest, DMResponse]):
             ]
             user_parts.append("ESTABLISHED CANON:\n" + "\n".join(canon_lines))
         if request.seeded_npcs:
-            npc_lines = [
-                f"- {n.slug}  ({n.name}, {n.role}, {n.pronouns})" for n in request.seeded_npcs
-            ]
+            npc_lines: list[str] = []
+            for n in request.seeded_npcs:
+                npc_lines.append(f"- {n.slug}  ({n.name}, {n.role}, {n.pronouns})")
+                # Render a "Tone:" blurb under each NPC's header line when
+                # personality_notes is non-empty. M7.5 K+: this is DM tone
+                # guidance, NOT canon -- the validator does not enforce it.
+                if n.personality_notes:
+                    npc_lines.append(f"    Tone: {n.personality_notes}")
             user_parts.append(
                 "AVAILABLE NAMED NPCs (addressable via delegated_lines):\n" + "\n".join(npc_lines)
             )

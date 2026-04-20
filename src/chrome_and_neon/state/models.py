@@ -160,6 +160,12 @@ class NPC(SQLModel, table=True):
     name: str = Field(max_length=200)
     role: str = Field(max_length=100)
     pronouns: str = Field(max_length=40)
+    # personality_notes is DM-facing tone guidance. NOT canon-enforced by
+    # the validator (that's intentional: personality fluctuates and scenes
+    # need room for characters to surprise). The DM sees these in the
+    # AVAILABLE NAMED NPCs block so it can narrate NPCs in-character.
+    # Empty string is valid when a dossier has no personality hints.
+    personality_notes: str = Field(default="", max_length=800)
     dossier_text: str
     model_override: str | None = Field(default=None, max_length=200)
     temperature_override: float | None = Field(default=None)

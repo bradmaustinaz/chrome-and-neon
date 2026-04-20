@@ -107,6 +107,12 @@ def init_db(engine: Engine) -> None:
             npc_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
             if "pronouns" not in npc_columns:
                 conn.execute(text("ALTER TABLE npc ADD COLUMN pronouns VARCHAR(40)"))
+            # M7.5 K+: personality_notes column added when the extractor grew
+            # its two-tier (identity canon vs personality guidance) output.
+            # Same SQLite-ALTER-adds-nullable pattern; empty string is the
+            # write-path default so there's no schema-layer NULL drift.
+            if "personality_notes" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN personality_notes VARCHAR(800)"))
 
 
 def _active_pointer_path(data_dir: Path) -> Path:

@@ -62,7 +62,7 @@ def _default_chat_fake(
     model = str(kwargs["model"])
 
     if "dossier extractor" in system:
-        return ChatResponse(content='{"facts": []}', model=model)
+        return ChatResponse(content='{"facts": [], "personality_notes": ""}', model=model)
     if "Game Master" in system:
         return ChatResponse(
             content='{"narration": "A quiet street.", "delegated_lines": []}', model=model
@@ -258,7 +258,8 @@ def test_seed_npc_writes_canonical_facts_to_semantic_memory(data_env: Path) -> N
                     "fact_category": "npc",
                     "supersedes_ids": [],
                 },
-            ]
+            ],
+            "personality_notes": "Gruff and wary of strangers; loyal to repeat clients.",
         }
     )
 
@@ -308,6 +309,17 @@ def test_seed_npc_writes_canonical_facts_to_semantic_memory(data_env: Path) -> N
     assert "Maya Luxembourg uses she/her pronouns." in texts
     assert any("Militech cyberarm" in t for t in texts)
     assert any("Afterlife" in t for t in texts)
+
+    # personality_notes is stored on the NPC row (not in semantic memory --
+    # that would be canon-enforced, defeating the two-tier design).
+    engine = open_engine(data_env, "neon-dreams")
+    try:
+        with SASession(engine) as db:
+            maya = db.scalars(select(NPC).where(NPC.slug == "maya")).one()
+    finally:
+        engine.dispose()
+    assert "Gruff" in maya.personality_notes
+    assert "repeat clients" in maya.personality_notes
 
 
 def test_seed_npc_accepts_model_and_temperature_overrides(data_env: Path) -> None:
