@@ -235,6 +235,26 @@ def test_parse_response_strips_plain_code_fences() -> None:
     assert resp.dialog == '"Hi."'
 
 
+def test_parse_response_extracts_from_leading_prose() -> None:
+    """Live smoke caught Sonnet emitting prose before a fenced JSON block.
+    The parser should find the first JSON object and ignore surrounding text."""
+    noisy = "The NPC speaks as follows:\n```json\n" + _npc_json('"Hi."') + "\n```\n(fin)"
+    chat = _FakeChat(noisy)
+    agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())
+    resp = agent.invoke(_base_req())
+    assert resp.dialog == '"Hi."'
+
+
+def test_parse_response_extracts_first_of_concatenated_objects() -> None:
+    """Live smoke caught the validator emitting two JSON verdicts concatenated.
+    Extract only the first object; drop trailing content."""
+    concat = _npc_json('"Line one."') + _npc_json('"Line two."')
+    chat = _FakeChat(concat)
+    agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())
+    resp = agent.invoke(_base_req())
+    assert resp.dialog == '"Line one."'
+
+
 def test_parse_response_rejects_missing_dialog_key() -> None:
     chat = _FakeChat('{"stage_direction": "leans"}')
     agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())

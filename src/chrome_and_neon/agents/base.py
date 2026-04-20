@@ -29,26 +29,38 @@ __all__ = [
 
 
 def strip_json_fences(text: str) -> str:
-    """Strip a leading/trailing Markdown code fence from a JSON-mode completion.
+    """Extract the first JSON object/array from a model completion, ignoring
+    any surrounding prose, markdown fences, or trailing content.
 
-    Some models (notably Haiku via OpenRouter) occasionally wrap their JSON
-    output in ```json ... ``` fences despite being asked for strict JSON mode.
-    The JSON itself is valid; only the fences are extra. This helper is
-    idempotent -- returns `text.strip()` unchanged when there's no fence.
+    Observed live failure modes this handles:
+    - Clean JSON (pass-through).
+    - Markdown fences: ``` ```json\\n{...}\\n``` ``` (Haiku).
+    - Prose commentary before/after the JSON ("The narration is...```json...").
+    - Two JSON objects concatenated, e.g. `{...fail...}{...pass...}` (Sonnet).
 
-    Handles both the ```json\\n...\\n``` and plain ```\\n...\\n``` shapes.
+    Uses `json.JSONDecoder.raw_decode` which parses the first complete JSON
+    value and reports where it ended -- everything after is discarded. Returns
+    the extracted JSON substring ready for `model_validate_json`, or the
+    original stripped text if no JSON-looking start brace is found (caller
+    raises a clearer downstream error).
+
+    Idempotent on clean JSON.
     """
+    import json as _json
+
     stripped = text.strip()
-    if not stripped.startswith("```"):
+    if not stripped:
         return stripped
-    # Drop opening fence (optionally with language tag) and optional newline.
-    first_nl = stripped.find("\n")
-    if first_nl == -1:
+    # Find the first `{` or `[` in the response. JSON-mode agents always
+    # return objects, but we allow arrays for robustness.
+    first = next((i for i, ch in enumerate(stripped) if ch in "{["), -1)
+    if first < 0:
         return stripped
-    body = stripped[first_nl + 1 :]
-    if body.endswith("```"):
-        body = body[:-3]
-    return body.strip()
+    try:
+        _, end_offset = _json.JSONDecoder().raw_decode(stripped[first:])
+    except _json.JSONDecodeError:
+        return stripped
+    return stripped[first : first + end_offset]
 
 
 class AgentError(Exception):
