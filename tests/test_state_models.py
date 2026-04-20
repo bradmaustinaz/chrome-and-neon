@@ -221,6 +221,8 @@ class TestValidationAttempt:
             "citation_section",
             "validator_model",
             "created_at",
+            "validator_reasoning",
+            "raw_validator_completion",
         }
 
     def test_turn_id_nullable(self) -> None:

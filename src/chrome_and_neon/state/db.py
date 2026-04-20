@@ -114,6 +114,45 @@ def init_db(engine: Engine) -> None:
             if "personality_notes" not in npc_columns:
                 conn.execute(text("ALTER TABLE npc ADD COLUMN personality_notes VARCHAR(800)"))
 
+        # M7.5 N: tracing + validator-reasoning columns.
+        # Turn.trace_path records the per-turn JSONL trace file location.
+        # VARCHAR(500) matches what create_all emits for a
+        # `str | None = Field(default=None, max_length=500)` on SQLite.
+        if "trace_path" not in turn_columns:
+            conn.execute(text("ALTER TABLE turn ADD COLUMN trace_path VARCHAR(500)"))
+
+        # ValidationAttempt gets two debug columns: the validator's CoT
+        # reasoning field (N1 schema) and the raw LLM completion before
+        # parse. Unbounded TEXT on both -- `str | None` with no max_length
+        # maps to TEXT on SQLite via create_all, and we mirror that here.
+        va_table_exists = bool(
+            list(
+                conn.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name='validation_attempt'"
+                    )
+                )
+            )
+        )
+        if va_table_exists:
+            va_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(validation_attempt)"))
+            }
+            # SQLModel.create_all emits VARCHAR (not TEXT) for an unbounded
+            # `str | None` field on SQLite. Match exactly so fresh-vs-migrated
+            # parity tests pass.
+            if "validator_reasoning" not in va_columns:
+                conn.execute(
+                    text("ALTER TABLE validation_attempt ADD COLUMN validator_reasoning VARCHAR")
+                )
+            if "raw_validator_completion" not in va_columns:
+                conn.execute(
+                    text(
+                        "ALTER TABLE validation_attempt ADD COLUMN raw_validator_completion VARCHAR"
+                    )
+                )
+
 
 def _active_pointer_path(data_dir: Path) -> Path:
     return data_dir / "campaigns" / ".active"

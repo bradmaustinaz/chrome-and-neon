@@ -136,6 +136,22 @@ The summarizer agent is the only writer to semantic/episodic memory. NPCs write 
 
 Textual app. Zero game logic — subscribes to orchestrator events, renders. Screens: play, character sheet, inventory, netrun, history.
 
+### Tracing & logging (`tracing.py`, `logging_setup.py`)
+
+Two independent observability streams:
+
+- **Per-turn JSONL traces** — one file per DM turn at `data/campaigns/<slug>/traces/turn_<id>.jsonl`. Full debug reconstruction: every LLM call (prompt + raw completion + stripped + parsed), every memory/RAG query and its results, every validator verdict with its CoT reasoning, every state mutation. NPC fan-outs and scene-end summarizer events land in the same DM-turn file. Written by `chrome_and_neon.tracing.TraceWriter`. See [docs/tracing.md](docs/tracing.md) for the full event taxonomy, how to add a new event kind, and how to wire tracing into a new agent.
+- **Process logs** — rotating JSON-line log at `data/logs/chrome_neon.log`. Errors, warnings, milestone events across a whole CLI process. Configured by `chrome_and_neon.logging_setup.setup_logging`, called once from `cli.py`.
+
+Env vars: `chrome_neon_log_level` (default INFO), `chrome_neon_trace_enabled` (default true). Disabled mode for tracing is a full no-op — call sites use the same `TraceWriter` object unconditionally without `if trace: ...` guards.
+
+**Invariants** (enforced by docs and by the helper-method API; no central enum):
+- Append-only, flush-per-event (crashed turn leaves a readable prefix on disk).
+- Best-effort writes (serialization failure logs a warning; subsequent events keep writing).
+- Additive-only schema evolution — new `kind` strings may be added; existing kinds never rename or remove a field.
+
+**Debug-helper columns on the state DB** (M7.5 N): `Turn.trace_path`, `ValidationAttempt.validator_reasoning`, `ValidationAttempt.raw_validator_completion`. Redundant with the traces, but fast to query across scenarios without opening files.
+
 ## Conventions
 
 - **Every agent I/O is a Pydantic model.** No dict-shaped agent responses. Ever.

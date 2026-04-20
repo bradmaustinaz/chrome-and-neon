@@ -178,6 +178,7 @@ def record_turn(
     completion_tokens: int = 0,
     finish_reason: str | None = None,
     speaker_npc_slug: str | None = None,
+    trace_path: str | None = None,
 ) -> Turn:
     """Append one Turn to the given scene. Ordinal auto-increments within the scene.
 
@@ -188,6 +189,9 @@ def record_turn(
     `speaker_npc_slug` (M7): None = DM narration (the pre-M7 default and still
     the norm). A slug string = that NPC voiced this turn; the orchestrator sets
     it when `run_npc_turn` delegates.
+
+    `trace_path` (M7.5 N): relative path from the campaign dir to this turn's
+    JSONL trace file, or None when tracing is disabled.
     """
     with SASession(engine) as db:
         max_ord = db.exec(
@@ -205,6 +209,7 @@ def record_turn(
             completion_tokens=completion_tokens,
             finish_reason=finish_reason,
             speaker_npc_slug=speaker_npc_slug,
+            trace_path=trace_path,
         )
         db.add(turn)
         db.commit()
@@ -289,12 +294,23 @@ def record_validation_attempt(
     citation_page: int | None,
     citation_section: str | None,
     validator_model: str,
+    validator_reasoning: str | None = None,
+    raw_validator_completion: str | None = None,
 ) -> ValidationAttempt:
     """Insert one orphan ValidationAttempt row (turn_id=NULL).
 
     The orchestrator calls this once per validator rejection. On eventual pass
     it calls `backfill_validation_attempt_turn_ids` to set `turn_id` on all
     rows in the same sequence. On exhaustion it does not — rows stay orphaned.
+
+    `validator_reasoning` (M7.5 N): the N1 CoT reasoning field. Optional for
+    backward-compat with the MALFORMED path (parse failures produce no
+    reasoning). When the validator returned a parsed verdict, the orchestrator
+    populates this.
+
+    `raw_validator_completion` (M7.5 N): raw LLM output before parse. Captures
+    fence-wrapped / concatenated / malformed completions for post-hoc debug
+    without needing the trace file.
     """
     with SASession(engine) as db:
         attempt = ValidationAttempt(
@@ -308,6 +324,8 @@ def record_validation_attempt(
             citation_page=citation_page,
             citation_section=citation_section,
             validator_model=validator_model,
+            validator_reasoning=validator_reasoning,
+            raw_validator_completion=raw_validator_completion,
         )
         db.add(attempt)
         db.commit()

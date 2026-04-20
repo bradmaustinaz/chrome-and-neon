@@ -113,6 +113,9 @@ class Turn(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utcnow)
     summarized_at: datetime | None = Field(default=None, index=True)
     speaker_npc_slug: str | None = Field(default=None, index=True, max_length=100)
+    # M7.5 N: relative path (from campaign dir) to the per-turn JSONL trace
+    # file. Nullable because pre-N turns have no trace.
+    trace_path: str | None = Field(default=None, max_length=500)
 
 
 class ValidationAttempt(SQLModel, table=True):
@@ -141,6 +144,13 @@ class ValidationAttempt(SQLModel, table=True):
     citation_section: str | None = Field(default=None, max_length=200)
     validator_model: str = Field(max_length=200)
     created_at: datetime = Field(default_factory=utcnow)
+    # M7.5 N: validator's CoT reasoning (persisted alongside the verdict so
+    # drift investigation does not require re-reading the trace JSONL).
+    validator_reasoning: str | None = Field(default=None)
+    # M7.5 N: raw LLM completion BEFORE strip_json_fences + parse. Captures
+    # fence-wrapping, concatenated JSON, malformed-response cases for replay
+    # without needing the trace file.
+    raw_validator_completion: str | None = Field(default=None)
 
 
 class NPC(SQLModel, table=True):

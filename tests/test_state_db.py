@@ -427,3 +427,166 @@ class TestInitDbM7_5Migrations:
         init_db(engine)
         assert "personality_notes" in self._npc_columns(engine)
         engine.dispose()
+
+
+class TestInitDbM7_5_N_Migrations:
+    """init_db must add the tracing/debugging columns:
+
+    - Turn.trace_path -- per-turn JSONL file location (nullable; pre-trace
+      turns have None)
+    - ValidationAttempt.validator_reasoning -- persist the N1 CoT field
+      directly on the row so drift investigation doesn't require the
+      trace file
+    - ValidationAttempt.raw_validator_completion -- raw LLM output before
+      strip_json_fences + parse, for debugging fence/parse failures
+
+    Critical case: a campaign DB predating M7.5-N already has `turn` and
+    `validation_attempt` tables; `create_all` leaves them alone, so init_db
+    has to backfill.
+    """
+
+    def _turn_columns(self, engine: Engine) -> set[str]:
+        with engine.connect() as conn:
+            return {row[1] for row in conn.execute(text("PRAGMA table_info(turn)"))}
+
+    def _va_columns(self, engine: Engine) -> set[str]:
+        with engine.connect() as conn:
+            return {row[1] for row in conn.execute(text("PRAGMA table_info(validation_attempt)"))}
+
+    @staticmethod
+    def _column_type(engine: Engine, table: str, column: str) -> str:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+        for _cid, name, type_, _notnull, _dflt, _pk in rows:
+            if name == column:
+                return str(type_)
+        raise AssertionError(f"column {column!r} not found on table {table!r}")
+
+    def test_init_db_creates_turn_trace_path_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "trace_path" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_trace_path_to_existing_turn_table(self, tmp_path: Path) -> None:
+        """Simulate a pre-N `turn` table (has M7 fields but no trace_path)."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn ("
+                    "id INTEGER PRIMARY KEY, "
+                    "scene_id INTEGER, "
+                    "ordinal INTEGER, "
+                    "narration TEXT, "
+                    "summarized_at DATETIME, "
+                    "speaker_npc_slug VARCHAR(100)"
+                    ")"
+                )
+            )
+        assert "trace_path" not in self._turn_columns(engine)
+        init_db(engine)
+        assert "trace_path" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_trace_path(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        init_db(engine)
+        assert "trace_path" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_fresh_and_migrated_trace_path_have_same_column_type(self, tmp_path: Path) -> None:
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "turn", "trace_path")
+        fresh.dispose()
+
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn (id INTEGER PRIMARY KEY, scene_id INTEGER, "
+                    "ordinal INTEGER, narration TEXT, summarized_at DATETIME, "
+                    "speaker_npc_slug VARCHAR(100))"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "turn", "trace_path")
+        legacy.dispose()
+        assert fresh_type == migrated_type
+
+    def test_init_db_creates_validator_reasoning_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "validator_reasoning" in self._va_columns(engine)
+        engine.dispose()
+
+    def test_init_db_creates_raw_validator_completion_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "raw_validator_completion" in self._va_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_new_va_columns_to_existing_table(self, tmp_path: Path) -> None:
+        """Simulate a pre-N validation_attempt table and confirm both columns added."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE validation_attempt ("
+                    "id INTEGER PRIMARY KEY, "
+                    "scene_id INTEGER, "
+                    "turn_id INTEGER, "
+                    "attempt_ordinal INTEGER, "
+                    "rejected_narration TEXT, "
+                    "category VARCHAR(40), "
+                    "reason TEXT, "
+                    "citation_book VARCHAR(100), "
+                    "citation_page INTEGER, "
+                    "citation_section VARCHAR(200), "
+                    "validator_model VARCHAR(200), "
+                    "created_at DATETIME"
+                    ")"
+                )
+            )
+        assert "validator_reasoning" not in self._va_columns(engine)
+        assert "raw_validator_completion" not in self._va_columns(engine)
+        init_db(engine)
+        assert "validator_reasoning" in self._va_columns(engine)
+        assert "raw_validator_completion" in self._va_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_va_columns(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        init_db(engine)
+        assert "validator_reasoning" in self._va_columns(engine)
+        assert "raw_validator_completion" in self._va_columns(engine)
+        engine.dispose()
+
+    def test_fresh_and_migrated_validator_reasoning_have_same_column_type(
+        self, tmp_path: Path
+    ) -> None:
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "validation_attempt", "validator_reasoning")
+        fresh.dispose()
+
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE validation_attempt ("
+                    "id INTEGER PRIMARY KEY, scene_id INTEGER, turn_id INTEGER, "
+                    "attempt_ordinal INTEGER, rejected_narration TEXT, "
+                    "category VARCHAR(40), reason TEXT, "
+                    "citation_book VARCHAR(100), citation_page INTEGER, "
+                    "citation_section VARCHAR(200), validator_model VARCHAR(200), "
+                    "created_at DATETIME)"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "validation_attempt", "validator_reasoning")
+        legacy.dispose()
+        assert fresh_type == migrated_type

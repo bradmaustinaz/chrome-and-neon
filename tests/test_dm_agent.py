@@ -263,6 +263,45 @@ def test_system_prompt_forbids_inventing_npc_details() -> None:
     assert "ESTABLISHED CANON" in SYSTEM_PROMPT or "canon" in SYSTEM_PROMPT.lower()
 
 
+def test_system_prompt_player_claim_discipline() -> None:
+    """DM must not affirm speculative player claims as canon.
+
+    Covers the gap surfaced during the N1 smoke: a player can assert
+    setting details not in canon ("The Glass Vultures run Watson now").
+    If the DM plays along, the detail leaks into semantic memory at
+    scene-end and becomes canon. The prompt must tell the DM to narrate
+    uncertainty or sidestep rather than affirm.
+    """
+    from chrome_and_neon.agents.dm import SYSTEM_PROMPT
+
+    prompt = SYSTEM_PROMPT.lower()
+    # Must address player claims / guesses / assertions explicitly.
+    assert "player claim" in prompt or "player guess" in prompt or "player assert" in prompt, (
+        "DM prompt must address how to handle player claims about setting"
+    )
+    # Must tell the DM not to affirm speculative / uncanonical player claims.
+    assert "do not affirm" in prompt or "never affirm" in prompt or "not affirm" in prompt, (
+        "DM prompt must forbid affirming speculative player claims"
+    )
+
+
+def test_system_prompt_player_correction_is_required() -> None:
+    """DM prompt must frame correcting a wrong player guess as required behavior.
+
+    Ties the DM's prompt to the validator's N1 PLAYER-INPUT-IS-NOT-CANON
+    clause -- the validator won't reject the correction, and the DM is
+    told the correction is expected. Both halves of the contract.
+    """
+    from chrome_and_neon.agents.dm import SYSTEM_PROMPT
+
+    prompt = SYSTEM_PROMPT.lower()
+    # Some phrasing explaining that contradicting wrong player assertions
+    # (when canon disagrees) is correct behavior.
+    assert "contradict" in prompt or "correction" in prompt or "correct" in prompt, (
+        "DM prompt must tell DM that correcting wrong player guesses is expected"
+    )
+
+
 def test_build_messages_omits_available_npcs_block_when_empty() -> None:
     agent = DMAgent(chat_fn=_FakeChat(""), model="m")
     msgs = agent.build_messages(DMRequest(scene_description="Alley."))
