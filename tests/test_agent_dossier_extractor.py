@@ -78,6 +78,23 @@ def test_system_prompt_documents_json_output_and_fact_categories() -> None:
         assert cat in DOSSIER_EXTRACTOR_SYSTEM_PROMPT
 
 
+def test_system_prompt_excludes_mannerisms_and_slang_from_canon() -> None:
+    """M7.5 K: the extractor must emit identity-level facts only, not
+    mannerisms/speech patterns/attitudes. This is what prevents the
+    validator from rejecting Maya saying 'choom' because Rex's dossier
+    happened to mention he uses it (found in deep-m7-v2 smoke)."""
+    p = DOSSIER_EXTRACTOR_SYSTEM_PROMPT.lower()
+    # Prompt must name "choom" / "preem" as the worked example of what
+    # NOT to extract -- slang is universal NC vocabulary.
+    assert "choom" in p or "slang" in p
+    # Must distinguish performance from identity.
+    assert "performance" in p or "mannerism" in p
+    # Must name speech patterns / attitudes / mannerisms as the exclusion
+    # class.
+    assert "speech" in p or "voice" in p
+    assert "attitude" in p or "mood" in p or "tone" in p
+
+
 def test_build_messages_passes_all_fields_into_user_content() -> None:
     chat = _FakeChat(_stub_facts_json([]))
     agent = DossierExtractorAgent(chat_fn=chat, model="m")

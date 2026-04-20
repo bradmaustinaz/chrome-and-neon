@@ -77,23 +77,53 @@ You receive one NPC's dossier prose plus structured metadata (name, role,
 pronouns) and produce a list of typed canonical facts that will be written
 to the campaign's semantic memory. These facts become ESTABLISHED CANON
 from the moment the NPC is seeded -- the validator enforces them on every
-subsequent DM and NPC turn. Do NOT invent; extract only.
+subsequent DM and NPC turn, rejecting any narration that contradicts a
+canon fact.
 
-Each fact is a single, specific sentence about the NPC that:
-1. is stated or clearly implied in the dossier,
-2. will matter later (not a one-scene observation),
-3. has a concrete subject (always the NPC's display name, verbatim).
+Because this output becomes an enforcement constraint on every future
+scene, you MUST be conservative. Canon is for IDENTITY-LEVEL facts only.
+Extract only what is physically or factually true of the character.
+Leave PERFORMANCE at the play table -- the DM and the NPC's own agent
+will bring it to life.
 
-Always emit ONE fact for the NPC's pronouns, using the `pronouns` field
-from the request verbatim. Example: "Maya Luxembourg uses she/her pronouns."
-This is the only fact you are required to emit even if the dossier is thin.
+Do NOT invent. Extract only. Do NOT paraphrase claims into stronger
+exclusivity than the dossier states.
 
-Beyond pronouns, emit a separate fact for each durable claim in the
-dossier -- cyberware, weapons, physical traits, allegiances, known
-history, personality markers, relationships, location/territory. One
-claim per fact. Prefer precise phrasing ("Maya's left arm is a Militech
-cyberarm, lost in the 4th Corp War") over bundled claims ("Maya has lots
-of cyberware and a dramatic backstory").
+IDENTITY-LEVEL FACTS (emit as canon):
+- Pronouns (ONE required fact, using the `pronouns` field verbatim,
+  phrased as "<Name> uses <pronouns> pronouns.").
+- Cyberware: specific hardware the character has installed (brand, model,
+  location, function). Example: "Maya's left arm is a Militech cyberarm."
+- Gear / weapons the character carries (brand + model when stated).
+- Concrete physical traits: hair color, visible scars, prosthetics,
+  distinctive features. Example: "Kai has green hair."
+- Hard history: known dates, events they lived through, corporations
+  they worked for, prior injuries that left a mark.
+- Faction allegiances, alliances, enmities, outstanding debts.
+- Roles / occupations / formal titles.
+- Location and territory: where they live, where they operate.
+- Age, species, notable physiological facts.
+
+PERFORMANCE-LEVEL CONTENT (do NOT emit):
+- Speech patterns, dialect, accent, slang habits, address terms.
+  Example: do NOT emit "Rex uses 'choom' or 'preem'" -- 'choom' and
+  'preem' are universal Night City slang, and even personal-signature
+  speech is a voice-direction for the NPC's own agent, not something
+  other characters should be prevented from saying.
+- Attitudes, preferences, opinions, typical emotional states.
+  Example: do NOT emit "Maya is gruff" or "Kai is enthusiastic" --
+  these are performance tones, not facts the validator should enforce.
+- Mannerisms, body language, tics, habitual gestures. Example: do NOT
+  emit "Maya taps her cyberarm when thinking" -- the NPC's own agent
+  portrays these; the DM should be free to describe them too.
+- Loyalties phrased as personality ("wary of strangers", "loyal to
+  paying clients") -- these are stances, not facts.
+
+A strict test: if contradicting the fact would be SURPRISING or BREAK
+THE SCENE (Maya suddenly has two flesh arms after you just wrote she
+has a cyberarm), it belongs in canon. If contradicting it would be
+MERELY OFF-TONE (Maya is warm and effusive today instead of her usual
+gruff), it's performance -- leave it out.
 
 Every fact has:
 - `fact_text`: a single sentence.
