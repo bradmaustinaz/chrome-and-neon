@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -554,6 +557,7 @@ def narrate(
     from chrome_and_neon.rag.store import RulebookStore
     from chrome_and_neon.state.models import NPC
     from chrome_and_neon.state.repo import ensure_open_session_and_scene, get_npc_by_slug
+    from chrome_and_neon.tracing import TraceWriter
 
     try:
         settings = Settings.load()
@@ -561,6 +565,8 @@ def narrate(
         typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
         typer.echo("Make sure `.env` has OPENROUTER_API_KEY set.", err=True)
         sys.exit(1)
+
+    _init_observability(settings)
 
     data_dir = settings.env.chrome_neon_data_dir
     slug = _resolve_campaign_slug(settings, campaign)
@@ -637,25 +643,51 @@ def narrate(
 
     try:
         session_id, scene_id = ensure_open_session_and_scene(engine)
+
+        # Tracing: one JSONL per narrate call under the campaign's traces
+        # dir. `chrome_neon_trace_enabled` (env var, default true) gates it.
+        # Disabled mode creates no file and every event method is a no-op.
+        trace_enabled = _bool_env("chrome_neon_trace_enabled", default=True)
+        trace_path = _new_trace_path(data_dir, slug) if trace_enabled else None
+        config_snapshot: dict[str, object] = {
+            "dm_model": dm_cfg.model,
+            "npc_model": npc_cfg.model,
+            "validator_model": val_cfg.model,
+            "summarizer_model": settings.models.summarizer.model,
+            "embedder_model": settings.models.embedder.model,
+            "max_retries": settings.campaign.validator.max_retries,
+            "summarize_threshold": settings.campaign.memory.summarize_scene_after_tokens,
+        }
         try:
-            result = run_dm_turn(
-                request=DMRequest(scene_description=scene, player_input=player),
-                dm_agent=dm_agent,
-                validator_agent=validator_agent,
-                rag_query=rag_fn,
-                engine=engine,
+            with TraceWriter(
+                path=trace_path,
+                turn_id=0,  # real turn_id assigned after record_turn; trace name is time-based
                 scene_id=scene_id,
                 session_id=session_id,
                 campaign_slug=slug,
-                max_retries=settings.campaign.validator.max_retries,
-                memory_query=memory_fn,
-                summarizer_agent=summarizer_agent,
-                memory_store=memory_store,
-                embedder=embedder,
-                summarize_threshold=settings.campaign.memory.summarize_scene_after_tokens,
-                memory_top_k=settings.campaign.rag.top_k,
-                npc_agent_factory=_npc_agent_factory,
-            )
+                player_input=player,
+                scene_description=scene,
+                config_snapshot=config_snapshot,
+            ) as trace:
+                result = run_dm_turn(
+                    request=DMRequest(scene_description=scene, player_input=player),
+                    dm_agent=dm_agent,
+                    validator_agent=validator_agent,
+                    rag_query=rag_fn,
+                    engine=engine,
+                    scene_id=scene_id,
+                    session_id=session_id,
+                    campaign_slug=slug,
+                    max_retries=settings.campaign.validator.max_retries,
+                    memory_query=memory_fn,
+                    summarizer_agent=summarizer_agent,
+                    memory_store=memory_store,
+                    embedder=embedder,
+                    summarize_threshold=settings.campaign.memory.summarize_scene_after_tokens,
+                    memory_top_k=settings.campaign.rag.top_k,
+                    npc_agent_factory=_npc_agent_factory,
+                    trace=trace,
+                )
         except ValidatorExhaustedError as exc:
             cite = ""
             if exc.last_fail.citation is not None:
@@ -851,6 +883,48 @@ def end_session(
         typer.echo(f"Session {closed_session_id} closed.")
     finally:
         engine.dispose()
+
+
+def _bool_env(name: str, default: bool) -> bool:
+    """Parse a boolean env var (1/0, true/false, yes/no). Case-insensitive."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _init_observability(settings: Settings) -> None:
+    """Install logging handlers on process start. Reads the existing
+    `chrome_neon_log_level` env var for the root level, writes JSONL logs
+    to `<data_dir>/logs/chrome_neon.log`. Idempotent -- safe for tests
+    that invoke the CLI multiple times in one process."""
+    from chrome_and_neon.logging_setup import setup_logging
+
+    data_dir = settings.env.chrome_neon_data_dir
+    log_file = data_dir / "logs" / "chrome_neon.log"
+    setup_logging(
+        level=settings.env.chrome_neon_log_level,
+        log_file=log_file,
+        console=True,
+    )
+
+
+def _traces_dir(data_dir: Path, slug: str) -> Path:
+    """Where per-turn JSONL traces land for this campaign."""
+    return data_dir / "campaigns" / slug / "traces"
+
+
+def _new_trace_path(data_dir: Path, slug: str) -> Path:
+    """Return a fresh, unique per-turn trace filename.
+
+    Format: `<UTC ISO timestamp compact>_<8-char uuid>.jsonl`. Timestamp
+    prefix keeps the directory sortable by time; uuid suffix prevents
+    collision when multiple turns land in the same second.
+    """
+    dir_ = _traces_dir(data_dir, slug)
+    dir_.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%S")
+    return dir_ / f"{stamp}_{uuid.uuid4().hex[:8]}.jsonl"
 
 
 def main() -> None:

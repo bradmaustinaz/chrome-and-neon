@@ -18,20 +18,21 @@ MALFORMED-on-AgentError handling.
 
 from __future__ import annotations
 
+import time
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
 from sqlalchemy import Engine
 
-from chrome_and_neon.agents.base import AgentError
+from chrome_and_neon.agents.base import AgentError, strip_json_fences
 from chrome_and_neon.agents.npc import NPCAgent, NPCRequest
 from chrome_and_neon.agents.validator import (
     Fail,
     Pass,
     RejectionCategory,
     ValidatorAgent,
+    ValidatorProtocolError,
     ValidatorRequest,
-    ValidatorResponse,
 )
 from chrome_and_neon.memory import character as memory_character
 from chrome_and_neon.memory.query import MemoryCitation
@@ -49,6 +50,16 @@ from chrome_and_neon.state.repo import (
     backfill_validation_attempt_turn_ids,
     record_turn,
     record_validation_attempt,
+)
+from chrome_and_neon.tracing import (
+    TraceWriter,
+    null_trace_writer,
+)
+from chrome_and_neon.tracing import (
+    citation_payload as _rag_cit,
+)
+from chrome_and_neon.tracing import (
+    memory_citation_payload as _cit,
 )
 
 __all__ = ["NpcTurnResult", "run_npc_turn"]
@@ -84,6 +95,7 @@ def run_npc_turn(
     max_retries: int,
     canon_ctx: list[MemoryCitation],
     memory_top_k: int = 6,
+    trace: TraceWriter | None = None,
 ) -> NpcTurnResult:
     """Run one NPC-voiced turn with a bounded validator-retry loop.
 
@@ -100,12 +112,27 @@ def run_npc_turn(
     """
     _ = session_id  # reserved for future per-session hooks
 
+    t: TraceWriter = trace if trace is not None else null_trace_writer()
+    t.npc_turn_start(
+        npc_slug=npc.slug,
+        npc_id=npc.id,
+        delegation_context=delegation_context,
+    )
+
     # Query the NPC's own memory. Seed with delegation + player input since
     # those describe "what's being asked of the NPC this beat".
     memory_seed_parts = [delegation_context]
     if player_input:
         memory_seed_parts.append(player_input)
     memory_seed = " ".join(memory_seed_parts)
+    t.memory_query(
+        source=f"npc:{npc.slug}:own_memory",
+        memory_type="character",
+        query_text=memory_seed,
+        npc_id=npc.slug,
+        top_k=memory_top_k,
+    )
+    mem_start = time.monotonic()
     npc_memory: list[MemoryCitation] = memory_character.query(
         memory_seed,
         npc.slug,
@@ -113,10 +140,26 @@ def run_npc_turn(
         embedder=embedder,
         store=memory_store,
     )
+    t.memory_query_result(
+        results=[_cit(c) for c in npc_memory],
+        latency_ms=int((time.monotonic() - mem_start) * 1000),
+    )
 
     # RAG: persona grounding from npc_dossier + lore chunks. Use the
     # delegation context (what the NPC should address) as the seed.
+    t.rag_query(
+        source=f"npc:{npc.slug}:persona",
+        text=delegation_context,
+        chunk_types=["npc_dossier", "lore"],
+        top_k=memory_top_k,
+        embedder_model="(closure)",
+    )
+    rag_start = time.monotonic()
     rag_ctx = rag_query(delegation_context, chunk_types=["npc_dossier", "lore"], top_k=memory_top_k)
+    t.rag_query_result(
+        results=[_rag_cit(c) for c in rag_ctx],
+        latency_ms=int((time.monotonic() - rag_start) * 1000),
+    )
 
     # Validator canon for NPC mode = DM's semantic canon + NPC's own
     # observations. Contradicting either is a canon_contradiction.
@@ -143,6 +186,17 @@ def run_npc_turn(
     last_fail: Fail | None = None
 
     for attempt_idx in range(1, max_attempts + 1):
+        t.llm_call(
+            role="npc",
+            model=npc_agent.model,
+            temperature=npc_agent.temperature,
+            max_tokens=npc_agent.max_tokens,
+            response_format={"type": "json_object"},
+            messages=[{"role": m.role, "content": m.content} for m in history],
+            attempt_ordinal=attempt_idx,
+            speaker_npc_slug=npc.slug,
+        )
+        npc_call_start = time.monotonic()
         raw_response = npc_agent.chat_fn(
             model=npc_agent.model,
             messages=history,
@@ -151,11 +205,28 @@ def run_npc_turn(
             response_format={"type": "json_object"},
         )
         raw_text = raw_response.content
+        t.llm_response(
+            role="npc",
+            raw_content=raw_text,
+            stripped_content=strip_json_fences(raw_text),
+            prompt_tokens=raw_response.prompt_tokens,
+            completion_tokens=raw_response.completion_tokens,
+            finish_reason=raw_response.finish_reason,
+            latency_ms=int((time.monotonic() - npc_call_start) * 1000),
+            attempt_ordinal=attempt_idx,
+            speaker_npc_slug=npc.slug,
+        )
 
         try:
             npc_response = npc_agent.parse_response(raw_text, base_request)
             dialog = npc_response.dialog
         except AgentError as exc:
+            t.parse_result(
+                role="npc",
+                status="error",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             malformed_fail = Fail(
                 category=RejectionCategory.MALFORMED,
                 reason=f"NPC returned empty or unparseable output: {exc}",
@@ -174,28 +245,110 @@ def run_npc_turn(
                 citation_section=None,
                 validator_model=validator_agent.model,
             )
+            t.state_write(
+                table="validation_attempt",
+                op="insert",
+                row={
+                    "attempt_ordinal": attempt_idx,
+                    "speaker_npc_slug": npc.slug,
+                    "category": malformed_fail.category.value,
+                    "reason": malformed_fail.reason,
+                },
+            )
             recorded_ordinals.append(attempt_idx)
             history.append(ChatMessage(role="assistant", content=raw_text))
             history.append(ChatMessage(role="user", content=_format_rejection(malformed_fail)))
             continue
 
+        t.parse_result(
+            role="npc",
+            status="success",
+            parsed=npc_response.model_dump(mode="json"),
+        )
+
         # RAG for validator rule context: NPC dialog is still subject to
         # rule-contradiction checks, so pull rules chunks for validation.
+        t.rag_query(
+            source="validator_rules",
+            text=dialog,
+            chunk_types=["rules"],
+            top_k=memory_top_k,
+            embedder_model="(closure)",
+        )
+        val_rag_start = time.monotonic()
         rag_for_validator = rag_query(dialog, chunk_types=["rules"], top_k=memory_top_k)
+        t.rag_query_result(
+            results=[_rag_cit(c) for c in rag_for_validator],
+            latency_ms=int((time.monotonic() - val_rag_start) * 1000),
+        )
 
-        verdict_response: ValidatorResponse = validator_agent.invoke(
-            ValidatorRequest(
-                scene_description=scene_description,
-                player_input=player_input,
-                dm_narration=dialog,  # validator's "text to validate" slot
-                rag_context=rag_for_validator,
-                canon_context=canon_for_validator,
-                speaker_mode="npc",
-                speaker_npc_slug=npc.slug,
+        validator_request = ValidatorRequest(
+            scene_description=scene_description,
+            player_input=player_input,
+            dm_narration=dialog,  # validator's "text to validate" slot
+            rag_context=rag_for_validator,
+            canon_context=canon_for_validator,
+            speaker_mode="npc",
+            speaker_npc_slug=npc.slug,
+        )
+        val_messages = validator_agent.build_messages(validator_request)
+        t.llm_call(
+            role="validator",
+            model=validator_agent.model,
+            temperature=validator_agent.temperature,
+            max_tokens=validator_agent.max_tokens,
+            response_format=validator_agent.response_format,
+            messages=[{"role": m.role, "content": m.content} for m in val_messages],
+            attempt_ordinal=attempt_idx,
+            speaker_npc_slug=npc.slug,
+        )
+        val_call_start = time.monotonic()
+        raw_val_response = validator_agent.chat_fn(
+            model=validator_agent.model,
+            messages=val_messages,
+            temperature=validator_agent.temperature,
+            max_tokens=validator_agent.max_tokens,
+            response_format=validator_agent.response_format,
+        )
+        raw_val_text = raw_val_response.content
+        t.llm_response(
+            role="validator",
+            raw_content=raw_val_text,
+            stripped_content=strip_json_fences(raw_val_text),
+            prompt_tokens=raw_val_response.prompt_tokens,
+            completion_tokens=raw_val_response.completion_tokens,
+            finish_reason=raw_val_response.finish_reason,
+            latency_ms=int((time.monotonic() - val_call_start) * 1000),
+            attempt_ordinal=attempt_idx,
+            speaker_npc_slug=npc.slug,
+        )
+        try:
+            verdict_response = validator_agent.parse_response(raw_val_text, validator_request)
+        except ValidatorProtocolError:
+            t.parse_result(
+                role="validator",
+                status="error",
+                error_type="ValidatorProtocolError",
+                error_message=raw_val_text[:500],
             )
+            raise
+        t.parse_result(
+            role="validator",
+            status="success",
+            parsed=verdict_response.model_dump(mode="json"),
         )
 
         if isinstance(verdict_response.verdict, Pass):
+            t.validator_verdict(
+                attempt_ordinal=attempt_idx,
+                speaker_mode="npc",
+                speaker_npc_slug=npc.slug,
+                verdict="pass",
+                category=None,
+                reason=None,
+                citation=None,
+                reasoning=verdict_response.reasoning,
+            )
             turn = record_turn(
                 engine,
                 scene_id=scene_id,
@@ -206,8 +359,19 @@ def run_npc_turn(
                 completion_tokens=raw_response.completion_tokens,
                 finish_reason=raw_response.finish_reason,
                 speaker_npc_slug=npc.slug,
+                trace_path=str(t.path) if t.path else None,
             )
             assert turn.id is not None
+            t.state_write(
+                table="turn",
+                op="insert",
+                row={
+                    "turn_id": turn.id,
+                    "ordinal": turn.ordinal,
+                    "speaker_npc_slug": npc.slug,
+                    "narration_preview": dialog[:200],
+                },
+            )
             if recorded_ordinals:
                 backfill_validation_attempt_turn_ids(
                     engine,
@@ -219,6 +383,7 @@ def run_npc_turn(
             # NPCs may write ONE about_pc observation per validated turn
             # (per CLAUDE.md: "NPCs write to their own character memory only").
             # Scene-end summarizer still owns the durable consolidation.
+            character_write_payload: dict[str, object] | None = None
             if npc_response.self_observation:
                 memory_character.write_observation(
                     engine=engine,
@@ -231,6 +396,19 @@ def run_npc_turn(
                     observation_text=npc_response.self_observation,
                     created_at=datetime.now(UTC),
                 )
+                character_write_payload = {
+                    "npc_id": npc.slug,
+                    "observation_kind": "about_pc",
+                    "text": npc_response.self_observation,
+                }
+
+            t.npc_final(
+                npc_slug=npc.slug,
+                turn_id=turn.id,
+                total_attempts=attempt_idx,
+                self_observation=npc_response.self_observation,
+                character_memory_write=character_write_payload,
+            )
 
             return NpcTurnResult(
                 dialog=dialog,
@@ -244,6 +422,24 @@ def run_npc_turn(
         fail: Fail = verdict_response.verdict
         last_fail = fail
         book, page, section = _citation_fields(fail)
+        citation_payload: dict[str, object] | None = None
+        if fail.citation is not None:
+            citation_payload = {
+                "book": fail.citation.book,
+                "page": fail.citation.page,
+                "section": fail.citation.section,
+                "text": fail.citation.text,
+            }
+        t.validator_verdict(
+            attempt_ordinal=attempt_idx,
+            speaker_mode="npc",
+            speaker_npc_slug=npc.slug,
+            verdict="fail",
+            category=fail.category.value,
+            reason=fail.reason,
+            citation=citation_payload,
+            reasoning=verdict_response.reasoning,
+        )
         record_validation_attempt(
             engine,
             scene_id=scene_id,
@@ -255,6 +451,18 @@ def run_npc_turn(
             citation_page=page,
             citation_section=section,
             validator_model=validator_agent.model,
+            validator_reasoning=verdict_response.reasoning,
+            raw_validator_completion=raw_val_text,
+        )
+        t.state_write(
+            table="validation_attempt",
+            op="insert",
+            row={
+                "attempt_ordinal": attempt_idx,
+                "speaker_npc_slug": npc.slug,
+                "category": fail.category.value,
+                "reason": fail.reason,
+            },
         )
         recorded_ordinals.append(attempt_idx)
 

@@ -38,7 +38,10 @@ from typing import Any, Self
 
 __all__ = [
     "TraceWriter",
+    "citation_payload",
     "iter_trace_events",
+    "memory_citation_payload",
+    "null_trace_writer",
 ]
 
 _log = logging.getLogger(__name__)
@@ -149,6 +152,10 @@ class TraceWriter:
         self._enabled = path is not None
         self._start_monotonic = time.monotonic()
         self._file = None
+        self._turn_id = turn_id
+        self._scene_id = scene_id
+        self._session_id = session_id
+        self._campaign_slug = campaign_slug
         if self._enabled:
             assert path is not None
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +200,15 @@ class TraceWriter:
             config_snapshot=config_snapshot,
             seeded_npcs_db=seeded_npcs,
         )
+
+    @property
+    def path(self) -> Path | None:
+        """The trace file path, or None in disabled mode."""
+        return self._path
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
 
     # --- Core write path -----------------------------------------------
 
@@ -566,6 +582,58 @@ class TraceWriter:
         tb: TracebackType | None,
     ) -> None:
         self.close()
+
+
+def memory_citation_payload(c: Any) -> dict[str, Any]:
+    """Convert a `MemoryCitation` to a plain dict for trace payloads.
+
+    Duck-typed (accepts any object with the MemoryCitation attributes) so
+    this module does not import from `memory.query` and avoids a circular
+    dependency with the orchestrator layer.
+    """
+    return {
+        "chroma_id": c.chroma_id,
+        "text": c.text,
+        "memory_type": c.memory_type,
+        "scene_id": c.scene_id,
+        "turn_id_first": c.turn_id_first,
+        "turn_id_last": c.turn_id_last,
+        "subject": c.subject,
+        "created_at_iso": c.created_at_iso,
+        "score": c.score,
+    }
+
+
+def citation_payload(c: Any) -> dict[str, Any]:
+    """Convert a RAG `Citation` to a plain dict for trace payloads.
+
+    Duck-typed -- see `memory_citation_payload` for the same rationale.
+    """
+    return {
+        "text": c.text,
+        "book": c.book,
+        "page": c.page,
+        "section": c.section,
+        "chunk_type": c.chunk_type,
+        "score": c.score,
+    }
+
+
+def null_trace_writer() -> TraceWriter:
+    """Return a disabled TraceWriter. Use at call sites that want an always-
+    callable trace object without branching on None.
+
+    Cheap to construct -- disabled mode opens no files and writes no header.
+    """
+    return TraceWriter(
+        path=None,
+        turn_id=0,
+        scene_id=0,
+        session_id=0,
+        campaign_slug="",
+        player_input=None,
+        scene_description="",
+    )
 
 
 def iter_trace_events(path: Path):

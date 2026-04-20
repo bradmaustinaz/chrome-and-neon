@@ -23,13 +23,14 @@ M6/D13: threads per-campaign memory through the turn.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 
-from chrome_and_neon.agents.base import AgentError
+from chrome_and_neon.agents.base import AgentError, strip_json_fences
 from chrome_and_neon.agents.dm import DMAgent, DMRequest, NpcSummary
 from chrome_and_neon.agents.npc import NPCAgent
 from chrome_and_neon.agents.summarizer import SummarizerAgent
@@ -38,8 +39,8 @@ from chrome_and_neon.agents.validator import (
     Pass,
     RejectionCategory,
     ValidatorAgent,
+    ValidatorProtocolError,
     ValidatorRequest,
-    ValidatorResponse,
 )
 from chrome_and_neon.memory import semantic as memory_semantic
 from chrome_and_neon.memory.query import MemoryCitation
@@ -55,6 +56,16 @@ from chrome_and_neon.state.repo import (
     list_npcs,
     record_turn,
     record_validation_attempt,
+)
+from chrome_and_neon.tracing import (
+    TraceWriter,
+    null_trace_writer,
+)
+from chrome_and_neon.tracing import (
+    citation_payload as _rag_cit,
+)
+from chrome_and_neon.tracing import (
+    memory_citation_payload as _cit,
 )
 
 if TYPE_CHECKING:
@@ -180,6 +191,8 @@ def run_dm_turn(
     summarize_threshold: int = 4000,
     memory_top_k: int = 6,
     npc_agent_factory: NpcAgentFactory | None = None,
+    trace: TraceWriter | None = None,
+    trace_path: str | None = None,
 ) -> DMTurnResult:
     """Run one narrate turn with a bounded rejection-retry loop.
 
@@ -220,6 +233,17 @@ def run_dm_turn(
             f"got memory_store={memory_store is not None}, embedder={embedder is not None}"
         )
 
+    # Single trace object for the whole turn (including NPC fan-outs). If the
+    # caller didn't supply one, use a disabled no-op -- every event method is
+    # safe to call without branching.
+    t: TraceWriter = trace if trace is not None else null_trace_writer()
+
+    # Derive trace_path from the writer if the caller didn't pass it explicitly.
+    # A disabled writer has path=None, which correctly surfaces as trace_path=None
+    # on the persisted Turn row.
+    if trace_path is None and t.path is not None:
+        trace_path = str(t.path)
+
     # Memory query: happens ONCE per turn, before the retry loop. The
     # scene and player input are fixed across retries, so the memory
     # context is too. `canon_ctx` is semantic-only (validator scope);
@@ -229,7 +253,18 @@ def run_dm_turn(
         memory_seed = request.scene_description
         if request.player_input:
             memory_seed = f"{memory_seed}\n{request.player_input}"
+        t.memory_query(
+            source="dm_turn_seed",
+            memory_type="episodic+semantic",
+            query_text=memory_seed,
+            top_k=memory_top_k,
+        )
+        mem_start = time.monotonic()
         episodic_ctx, semantic_ctx = memory_query(memory_seed, top_k=memory_top_k)
+        t.memory_query_result(
+            results=[_cit(c) for c in episodic_ctx + semantic_ctx],
+            latency_ms=int((time.monotonic() - mem_start) * 1000),
+        )
         canon_ctx = semantic_ctx
         # Update the request with the combined memory context so
         # build_messages renders the ESTABLISHED CANON block.
@@ -265,7 +300,17 @@ def run_dm_turn(
             # similarity search happens to surface them.
             if memory_store is not None:
                 subject_names = [n.name for n in seeded_npc_rows]
+                t.memory_query(
+                    source="query_by_subjects",
+                    memory_type="semantic",
+                    subjects=subject_names,
+                )
+                sub_start = time.monotonic()
                 subject_facts = memory_semantic.query_by_subjects(subject_names, store=memory_store)
+                t.memory_query_result(
+                    results=[_cit(c) for c in subject_facts],
+                    latency_ms=int((time.monotonic() - sub_start) * 1000),
+                )
                 # Dedupe by chroma_id against any similarity hits already
                 # in canon_ctx (which came from memory_query).
                 existing_ids = {c.chroma_id for c in canon_ctx}
@@ -296,6 +341,16 @@ def run_dm_turn(
         # Call chat_fn directly so we retain the raw text if parse_response
         # raises AgentError. Forward the DM agent's configured response_format
         # (json_object in M7) so the API enforces JSON shape server-side.
+        t.llm_call(
+            role="dm",
+            model=dm_agent.model,
+            temperature=dm_agent.temperature,
+            max_tokens=dm_agent.max_tokens,
+            response_format=dm_agent.response_format,
+            messages=[{"role": m.role, "content": m.content} for m in history],
+            attempt_ordinal=attempt_idx,
+        )
+        dm_call_start = time.monotonic()
         raw_response = dm_agent.chat_fn(
             model=dm_agent.model,
             messages=history,
@@ -304,11 +359,27 @@ def run_dm_turn(
             response_format=dm_agent.response_format,
         )
         raw_text = raw_response.content
+        t.llm_response(
+            role="dm",
+            raw_content=raw_text,
+            stripped_content=strip_json_fences(raw_text),
+            prompt_tokens=raw_response.prompt_tokens,
+            completion_tokens=raw_response.completion_tokens,
+            finish_reason=raw_response.finish_reason,
+            latency_ms=int((time.monotonic() - dm_call_start) * 1000),
+            attempt_ordinal=attempt_idx,
+        )
 
         try:
             dm_response = dm_agent.parse_response(raw_text, request)
             narration = dm_response.narration
         except AgentError as exc:
+            t.parse_result(
+                role="dm",
+                status="error",
+                error_type=type(exc).__name__,
+                error_message=str(exc),
+            )
             malformed_fail = Fail(
                 category=RejectionCategory.MALFORMED,
                 reason=f"DM returned empty or unparseable output: {exc}",
@@ -327,19 +398,36 @@ def run_dm_turn(
                 citation_section=None,
                 validator_model=validator_agent.model,
             )
+            t.state_write(
+                table="validation_attempt",
+                op="insert",
+                row={
+                    "attempt_ordinal": attempt_idx,
+                    "category": malformed_fail.category.value,
+                    "reason": malformed_fail.reason,
+                },
+            )
             recorded_ordinals.append(attempt_idx)
             history.append(ChatMessage(role="assistant", content=raw_text))
             history.append(ChatMessage(role="user", content=_format_rejection(malformed_fail)))
             continue
 
+        t.parse_result(
+            role="dm",
+            status="success",
+            parsed=dm_response.model_dump(mode="json"),
+        )
+
         # M7 G13: pre-check delegated_lines references unseeded NPC slugs.
         # This runs BEFORE the validator so a hallucinated slug fails fast
         # through the existing MALFORMED retry path.
-        unseeded = [
-            line.npc_slug
-            for line in dm_response.delegated_lines
-            if line.npc_slug not in seeded_slugs
-        ]
+        emitted_slugs = [line.npc_slug for line in dm_response.delegated_lines]
+        unseeded = [s for s in emitted_slugs if s not in seeded_slugs]
+        t.delegation_slug_check(
+            slugs_emitted=emitted_slugs,
+            seeded_slugs=sorted(seeded_slugs),
+            unknown_slugs=unseeded,
+        )
         if unseeded:
             malformed_fail = Fail(
                 category=RejectionCategory.MALFORMED,
@@ -363,23 +451,102 @@ def run_dm_turn(
                 citation_section=None,
                 validator_model=validator_agent.model,
             )
+            t.state_write(
+                table="validation_attempt",
+                op="insert",
+                row={
+                    "attempt_ordinal": attempt_idx,
+                    "category": malformed_fail.category.value,
+                    "reason": malformed_fail.reason,
+                },
+            )
             recorded_ordinals.append(attempt_idx)
             history.append(ChatMessage(role="assistant", content=raw_text))
             history.append(ChatMessage(role="user", content=_format_rejection(malformed_fail)))
             continue
 
+        # RAG for validator rules lookup. Traced around.
+        t.rag_query(
+            source="validator_rules",
+            text=narration,
+            chunk_types=["rules"],
+            top_k=6,
+            embedder_model="(closure)",
+        )
+        rag_start = time.monotonic()
         citations = rag_query(narration, chunk_types=["rules"], top_k=6)
-        verdict_response: ValidatorResponse = validator_agent.invoke(
-            ValidatorRequest(
-                scene_description=request.scene_description,
-                player_input=request.player_input,
-                dm_narration=narration,
-                rag_context=citations,
-                canon_context=canon_ctx,
+        t.rag_query_result(
+            results=[_rag_cit(c) for c in citations],
+            latency_ms=int((time.monotonic() - rag_start) * 1000),
+        )
+
+        # Validator: call chat_fn directly (mirroring the DM path) so we can
+        # capture the raw completion for persistence and tracing. The validator
+        # agent's build_messages and parse_response still own prompt assembly
+        # and JSON parsing -- we just unroll the invoke() wrapper.
+        validator_request = ValidatorRequest(
+            scene_description=request.scene_description,
+            player_input=request.player_input,
+            dm_narration=narration,
+            rag_context=citations,
+            canon_context=canon_ctx,
+        )
+        val_messages = validator_agent.build_messages(validator_request)
+        t.llm_call(
+            role="validator",
+            model=validator_agent.model,
+            temperature=validator_agent.temperature,
+            max_tokens=validator_agent.max_tokens,
+            response_format=validator_agent.response_format,
+            messages=[{"role": m.role, "content": m.content} for m in val_messages],
+            attempt_ordinal=attempt_idx,
+        )
+        val_call_start = time.monotonic()
+        raw_val_response = validator_agent.chat_fn(
+            model=validator_agent.model,
+            messages=val_messages,
+            temperature=validator_agent.temperature,
+            max_tokens=validator_agent.max_tokens,
+            response_format=validator_agent.response_format,
+        )
+        raw_val_text = raw_val_response.content
+        t.llm_response(
+            role="validator",
+            raw_content=raw_val_text,
+            stripped_content=strip_json_fences(raw_val_text),
+            prompt_tokens=raw_val_response.prompt_tokens,
+            completion_tokens=raw_val_response.completion_tokens,
+            finish_reason=raw_val_response.finish_reason,
+            latency_ms=int((time.monotonic() - val_call_start) * 1000),
+            attempt_ordinal=attempt_idx,
+        )
+        try:
+            verdict_response = validator_agent.parse_response(raw_val_text, validator_request)
+        except ValidatorProtocolError:
+            t.parse_result(
+                role="validator",
+                status="error",
+                error_type="ValidatorProtocolError",
+                error_message=raw_val_text[:500],
             )
+            raise
+        t.parse_result(
+            role="validator",
+            status="success",
+            parsed=verdict_response.model_dump(mode="json"),
         )
 
         if isinstance(verdict_response.verdict, Pass):
+            t.validator_verdict(
+                attempt_ordinal=attempt_idx,
+                speaker_mode="dm",
+                speaker_npc_slug=None,
+                verdict="pass",
+                category=None,
+                reason=None,
+                citation=None,
+                reasoning=verdict_response.reasoning,
+            )
             turn = record_turn(
                 engine,
                 scene_id=scene_id,
@@ -390,8 +557,20 @@ def run_dm_turn(
                 completion_tokens=raw_response.completion_tokens,
                 finish_reason=raw_response.finish_reason,
                 speaker_npc_slug=None,
+                trace_path=trace_path,
             )
             assert turn.id is not None
+            t.state_write(
+                table="turn",
+                op="insert",
+                row={
+                    "turn_id": turn.id,
+                    "ordinal": turn.ordinal,
+                    "speaker_npc_slug": None,
+                    "narration_preview": narration[:200],
+                    "trace_path": trace_path,
+                },
+            )
             if recorded_ordinals:
                 backfill_validation_attempt_turn_ids(
                     engine,
@@ -440,6 +619,7 @@ def run_dm_turn(
                         max_retries=max_retries,
                         canon_ctx=canon_ctx,
                         memory_top_k=memory_top_k,
+                        trace=t,
                     )
                     npc_turns.append(npc_result)
 
@@ -458,7 +638,14 @@ def run_dm_turn(
                     scene_id=scene_id,
                     scene_description=request.scene_description,
                     threshold=summarize_threshold,
+                    trace=t,
                 )
+            t.turn_end(
+                final_status="passed",
+                dm_attempts=attempt_idx,
+                npc_turns_count=len(npc_turns),
+                total_duration_ms=0,  # caller can compute via turn_start event
+            )
             return DMTurnResult(
                 narration=narration,
                 turn_id=turn.id,
@@ -470,6 +657,24 @@ def run_dm_turn(
         fail: Fail = verdict_response.verdict
         last_fail = fail
         book, page, section = _citation_fields(fail)
+        citation_payload: dict[str, object] | None = None
+        if fail.citation is not None:
+            citation_payload = {
+                "book": fail.citation.book,
+                "page": fail.citation.page,
+                "section": fail.citation.section,
+                "text": fail.citation.text,
+            }
+        t.validator_verdict(
+            attempt_ordinal=attempt_idx,
+            speaker_mode="dm",
+            speaker_npc_slug=None,
+            verdict="fail",
+            category=fail.category.value,
+            reason=fail.reason,
+            citation=citation_payload,
+            reasoning=verdict_response.reasoning,
+        )
         record_validation_attempt(
             engine,
             scene_id=scene_id,
@@ -481,6 +686,17 @@ def run_dm_turn(
             citation_page=page,
             citation_section=section,
             validator_model=validator_agent.model,
+            validator_reasoning=verdict_response.reasoning,
+            raw_validator_completion=raw_val_text,
+        )
+        t.state_write(
+            table="validation_attempt",
+            op="insert",
+            row={
+                "attempt_ordinal": attempt_idx,
+                "category": fail.category.value,
+                "reason": fail.reason,
+            },
         )
         recorded_ordinals.append(attempt_idx)
 
@@ -489,6 +705,12 @@ def run_dm_turn(
         history.append(ChatMessage(role="user", content=_format_rejection(fail)))
 
     assert last_fail is not None
+    t.turn_end(
+        final_status="exhausted",
+        dm_attempts=max_attempts,
+        npc_turns_count=0,
+        total_duration_ms=0,
+    )
     raise ValidatorExhaustedError(
         last_fail=last_fail, scene_id=scene_id, attempt_count=max_attempts
     )

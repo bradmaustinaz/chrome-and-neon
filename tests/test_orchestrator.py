@@ -455,15 +455,18 @@ def test_run_dm_turn_passes_canon_context_to_validator(
         ) -> tuple[list[MemoryCitation], list[MemoryCitation]]:
             return [ep_fact], [sem_fact_a, sem_fact_b]
 
-        # Spy on ValidatorRequest construction by monkeypatching invoke.
+        # Spy on ValidatorRequest construction by monkeypatching build_messages.
+        # Post-L2 (M7.5 N) the orchestrator calls chat_fn directly rather than
+        # invoke(), but build_messages is still the single place the request
+        # passes through -- so it's the right spy point.
         captured: list[ValidatorRequest] = []
-        original_invoke = validator.invoke
+        original_build_messages = validator.build_messages
 
-        def spy_invoke(req: ValidatorRequest) -> Any:
+        def spy_build_messages(req: ValidatorRequest) -> Any:
             captured.append(req)
-            return original_invoke(req)
+            return original_build_messages(req)
 
-        monkeypatch.setattr(validator, "invoke", spy_invoke)
+        monkeypatch.setattr(validator, "build_messages", spy_build_messages)
 
         run_dm_turn(
             request=DMRequest(scene_description="Heywood alley."),

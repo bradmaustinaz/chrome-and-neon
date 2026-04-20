@@ -439,15 +439,17 @@ def test_dossier_facts_always_flow_into_validator_canon_for_seeded_npcs(
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
 
-        # Spy on the validator's canon_context.
+        # Spy on the validator's canon_context. Post-L2 (M7.5 N) the
+        # orchestrator calls chat_fn directly, not invoke(); build_messages
+        # is the single path every ValidatorRequest passes through.
         captured: list[ValidatorRequest] = []
-        original_invoke = validator.invoke
+        original_build_messages = validator.build_messages
 
         def spy(req: ValidatorRequest) -> object:
             captured.append(req)
-            return original_invoke(req)
+            return original_build_messages(req)
 
-        validator.invoke = spy  # type: ignore[method-assign]
+        validator.build_messages = spy  # type: ignore[method-assign]
 
         factory = _factory_from_scripts({"maya": [_npc_json('"Hi."')]})
         run_dm_turn(

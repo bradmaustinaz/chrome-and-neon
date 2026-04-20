@@ -292,13 +292,16 @@ class TestCandidateSeeding:
             chat = _ScriptedChat([_happy_summary_json()])
             agent = SummarizerAgent(chat_fn=chat, model="sum-model")
 
-            real_invoke = agent.invoke
+            # Post-L3 (M7.5 N) the orchestrator calls invoke_with_messages to
+            # capture the full prompt for tracing. build_messages is the
+            # single path the SummarizerRequest passes through in both modes.
+            real_build_messages = agent.build_messages
 
-            def spy_invoke(req: SummarizerRequest) -> Any:
+            def spy_build_messages(req: SummarizerRequest) -> Any:
                 captured_request["req"] = req
-                return real_invoke(req)
+                return real_build_messages(req)
 
-            monkeypatch.setattr(agent, "invoke", spy_invoke)
+            monkeypatch.setattr(agent, "build_messages", spy_build_messages)
 
             maybe_summarize_scene(
                 engine=engine,
