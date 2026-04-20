@@ -1,0 +1,202 @@
+"""Tests for NPC CRUD in chrome_and_neon.state.repo (M7 A3)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session as SASession
+from sqlmodel import select
+
+from chrome_and_neon.state.db import open_engine
+from chrome_and_neon.state.models import NPC, Turn
+from chrome_and_neon.state.repo import (
+    create_campaign,
+    create_npc,
+    ensure_open_session_and_scene,
+    get_npc_by_slug,
+    list_npcs,
+    record_turn,
+)
+
+
+def test_create_npc_and_fetch_by_slug(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        npc = create_npc(
+            engine,
+            slug="maya",
+            name="Maya Luxembourg",
+            role="fixer",
+            dossier_text="Runs a shop out of The Afterlife.",
+        )
+        assert npc.id is not None
+        assert npc.slug == "maya"
+        assert npc.name == "Maya Luxembourg"
+        assert npc.role == "fixer"
+        assert npc.dossier_text == "Runs a shop out of The Afterlife."
+        assert npc.model_override is None
+        assert npc.temperature_override is None
+
+        fetched = get_npc_by_slug(engine, "maya")
+        assert fetched is not None
+        assert fetched.id == npc.id
+        assert fetched.name == "Maya Luxembourg"
+    finally:
+        engine.dispose()
+
+
+def test_create_npc_rejects_duplicate_slug(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya Luxembourg",
+            role="fixer",
+            dossier_text="x",
+        )
+        with pytest.raises(IntegrityError):
+            create_npc(
+                engine,
+                slug="maya",
+                name="Different Maya",
+                role="tech",
+                dossier_text="y",
+            )
+    finally:
+        engine.dispose()
+
+
+def test_create_npc_validates_slug_regex(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        for bad in ("Maya", "maya_luxe", "maya luxe", "", "maya.luxe"):
+            with pytest.raises(ValueError, match="slug"):
+                create_npc(
+                    engine,
+                    slug=bad,
+                    name="x",
+                    role="y",
+                    dossier_text="z",
+                )
+    finally:
+        engine.dispose()
+
+
+def test_create_npc_accepts_slug_with_digits_and_hyphens(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        npc = create_npc(
+            engine,
+            slug="rex-42",
+            name="Rex 42",
+            role="solo",
+            dossier_text="x",
+        )
+        assert npc.slug == "rex-42"
+    finally:
+        engine.dispose()
+
+
+def test_create_npc_stores_optional_overrides(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        npc = create_npc(
+            engine,
+            slug="rex",
+            name="Rex Chen",
+            role="solo",
+            dossier_text="x",
+            model_override="anthropic/claude-opus-4-7",
+            temperature_override=0.5,
+        )
+        assert npc.model_override == "anthropic/claude-opus-4-7"
+        assert npc.temperature_override == 0.5
+
+        # Round-trip through a fresh SASession.
+        with SASession(engine) as db:
+            row = db.scalars(select(NPC).where(NPC.slug == "rex")).one()
+        assert row.model_override == "anthropic/claude-opus-4-7"
+        assert row.temperature_override == 0.5
+    finally:
+        engine.dispose()
+
+
+def test_list_npcs_empty_on_fresh_campaign(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        assert list_npcs(engine) == []
+    finally:
+        engine.dispose()
+
+
+def test_list_npcs_sorted_by_slug(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        create_npc(engine, slug="rex", name="Rex", role="solo", dossier_text="x")
+        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+        create_npc(engine, slug="anna", name="Anna", role="netrunner", dossier_text="x")
+
+        npcs = list_npcs(engine)
+        assert [n.slug for n in npcs] == ["anna", "maya", "rex"]
+    finally:
+        engine.dispose()
+
+
+def test_get_npc_by_slug_missing_returns_none(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        assert get_npc_by_slug(engine, "does-not-exist") is None
+    finally:
+        engine.dispose()
+
+
+def test_record_turn_with_speaker_npc_slug_roundtrip(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        _, scene_id = ensure_open_session_and_scene(engine)
+        turn = record_turn(
+            engine,
+            scene_id=scene_id,
+            player_input="Got my chip?",
+            narration='"Here, choom."',
+            model="anthropic/claude-haiku-4.5",
+            speaker_npc_slug="maya",
+        )
+        assert turn.speaker_npc_slug == "maya"
+
+        with SASession(engine) as db:
+            row = db.get(Turn, turn.id)
+            assert row is not None
+            assert row.speaker_npc_slug == "maya"
+    finally:
+        engine.dispose()
+
+
+def test_record_turn_default_speaker_is_none(tmp_path: Path) -> None:
+    """Pre-M7 callers pass no speaker_npc_slug; default must stay None (DM narration)."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        _, scene_id = ensure_open_session_and_scene(engine)
+        turn = record_turn(
+            engine,
+            scene_id=scene_id,
+            player_input=None,
+            narration="The alley is quiet.",
+            model="m",
+        )
+        assert turn.speaker_npc_slug is None
+    finally:
+        engine.dispose()

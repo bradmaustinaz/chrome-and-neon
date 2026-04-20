@@ -21,6 +21,8 @@ from chrome_and_neon.state.db import (
     open_engine,
 )
 from chrome_and_neon.state.models import (
+    NPC,
+    NPC_SLUG_RE,
     Campaign,
     MemoryRecord,
     Scene,
@@ -38,11 +40,14 @@ __all__ = [
     "close_open_scene",
     "close_open_session",
     "create_campaign",
+    "create_npc",
     "ensure_open_session_and_scene",
     "fetch_unsummarized_turns",
     "find_open_session_and_scene",
+    "get_npc_by_slug",
     "get_scene",
     "list_campaigns",
+    "list_npcs",
     "mark_turns_summarized",
     "record_memory_record",
     "record_turn",
@@ -172,12 +177,17 @@ def record_turn(
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
     finish_reason: str | None = None,
+    speaker_npc_slug: str | None = None,
 ) -> Turn:
     """Append one Turn to the given scene. Ordinal auto-increments within the scene.
 
     LLM metadata (model, token counts, finish_reason) comes in as flat kwargs —
     the CLI unpacks ChatResponse at the call site so `state/` stays free of
     agent/openrouter imports (CLAUDE.md invariant).
+
+    `speaker_npc_slug` (M7): None = DM narration (the pre-M7 default and still
+    the norm). A slug string = that NPC voiced this turn; the orchestrator sets
+    it when `run_npc_turn` delegates.
     """
     with SASession(engine) as db:
         max_ord = db.exec(
@@ -194,11 +204,69 @@ def record_turn(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             finish_reason=finish_reason,
+            speaker_npc_slug=speaker_npc_slug,
         )
         db.add(turn)
         db.commit()
         db.refresh(turn)
         return turn
+
+
+def create_npc(
+    engine: Engine,
+    *,
+    slug: str,
+    name: str,
+    role: str,
+    dossier_text: str,
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+) -> NPC:
+    """Insert one NPC row. Validates `slug` against `NPC_SLUG_RE` before hitting
+    the DB — this is the only write path for NPC rows, so regex enforcement here
+    covers every caller (CLI `seed-npc`, future scripts, tests).
+
+    Raises `ValueError` on bad slug; re-raises SQLAlchemy's `IntegrityError` on
+    duplicate slug (unique constraint).
+    """
+    if not NPC_SLUG_RE.fullmatch(slug):
+        raise ValueError(
+            f"create_npc: slug must match {NPC_SLUG_RE.pattern!r}; got {slug!r}"
+        )
+    with SASession(engine) as db:
+        npc = NPC(
+            slug=slug,
+            name=name,
+            role=role,
+            dossier_text=dossier_text,
+            model_override=model_override,
+            temperature_override=temperature_override,
+        )
+        db.add(npc)
+        db.commit()
+        db.refresh(npc)
+        return npc
+
+
+def get_npc_by_slug(engine: Engine, slug: str) -> NPC | None:
+    """Return the NPC row with the given slug, or None if none exists.
+
+    Single-row lookup over the unique+indexed `slug` column.
+    """
+    with SASession(engine) as db:
+        return db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+
+
+def list_npcs(engine: Engine) -> list[NPC]:
+    """Return all NPC rows in this campaign, ordered by slug ascending.
+
+    Used by `run_dm_turn` (to populate DMRequest.seeded_npcs) and by CLI
+    `list-npcs`. Empty list on a fresh campaign.
+    """
+    with SASession(engine) as db:
+        return list(
+            db.scalars(select(NPC).order_by(NPC.slug))  # type: ignore[arg-type]
+        )
 
 
 def record_validation_attempt(
