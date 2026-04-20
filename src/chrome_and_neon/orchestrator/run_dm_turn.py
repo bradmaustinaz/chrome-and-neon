@@ -8,6 +8,17 @@ ValidationAttempt persistence including orphaned rows on exhaustion
 Transient chat errors are handled one layer deeper (see
 `openrouter.with_transient_retries`). By the time this function sees a
 chat_fn exception, it's not transient — it should propagate.
+
+M6/D13: threads per-campaign memory through the turn.
+- `memory_query` retrieves (episodic, semantic) citations ONCE at the
+  top of the turn (before the rejection-retry loop). The DM sees the
+  combined list as `memory_context`; the validator sees only semantic
+  as `canon_context` (semantic facts are campaign canon, episodic
+  summaries are recent-context narrative — the validator must not
+  reject against loose narrative recall).
+- `summarizer_agent` + `memory_store` + `embedder` gate a post-pass
+  call to `maybe_summarize_scene`. All three must be configured; if
+  any is None the call is skipped (backward-compatible with M5).
 """
 
 from __future__ import annotations
@@ -19,6 +30,7 @@ from sqlalchemy import Engine
 
 from chrome_and_neon.agents.base import AgentError
 from chrome_and_neon.agents.dm import DMAgent, DMRequest
+from chrome_and_neon.agents.summarizer import SummarizerAgent
 from chrome_and_neon.agents.validator import (
     Fail,
     Pass,
@@ -27,7 +39,11 @@ from chrome_and_neon.agents.validator import (
     ValidatorRequest,
     ValidatorResponse,
 )
+from chrome_and_neon.memory.query import MemoryCitation
+from chrome_and_neon.memory.store import CampaignMemoryStore
 from chrome_and_neon.openrouter import ChatMessage
+from chrome_and_neon.orchestrator.summarize_scene import maybe_summarize_scene
+from chrome_and_neon.rag.embedder import Embedder
 from chrome_and_neon.rag.query import Citation
 from chrome_and_neon.state.repo import (
     backfill_validation_attempt_turn_ids,
@@ -37,6 +53,7 @@ from chrome_and_neon.state.repo import (
 
 __all__ = [
     "DMTurnResult",
+    "MemoryQueryFn",
     "RAGQueryFn",
     "ValidatorExhaustedError",
     "run_dm_turn",
@@ -53,6 +70,23 @@ class RAGQueryFn(Protocol):
         chunk_types: list[str],
         top_k: int,
     ) -> list[Citation]: ...
+
+
+class MemoryQueryFn(Protocol):
+    """A closure that retrieves memory citations for a given query text.
+
+    Returns (episodic_citations, semantic_citations) — two separate lists.
+    DM receives both concatenated as `memory_context`; validator receives
+    only `semantic` as `canon_context`. Semantic facts are treated as
+    campaign canon; episodic summaries are recent-context narrative.
+    """
+
+    def __call__(
+        self,
+        text: str,
+        *,
+        top_k: int,
+    ) -> tuple[list[MemoryCitation], list[MemoryCitation]]: ...
 
 
 class DMTurnResult(BaseModel):
@@ -104,7 +138,15 @@ def run_dm_turn(
     rag_query: RAGQueryFn,
     engine: Engine,
     scene_id: int,
+    session_id: int,
+    campaign_slug: str,
     max_retries: int,
+    memory_query: MemoryQueryFn | None = None,
+    summarizer_agent: SummarizerAgent | None = None,
+    memory_store: CampaignMemoryStore | None = None,
+    embedder: Embedder | None = None,
+    summarize_threshold: int = 4000,
+    memory_top_k: int = 6,
 ) -> DMTurnResult:
     """Run one narrate turn with a bounded rejection-retry loop.
 
@@ -112,7 +154,36 @@ def run_dm_turn(
     backfill turn_id on any ValidationAttempt rows from this sequence.
     On exhaust, raise ValidatorExhaustedError — no Turn written; orphan
     rows remain.
+
+    Memory integration (D13):
+    - `memory_query` (optional): called ONCE before the retry loop with
+      `scene + player_input` as seed. Returns (episodic, semantic). The
+      DM request is rebuilt with `memory_context = episodic + semantic`;
+      the validator receives `canon_context = semantic only`.
+    - `summarizer_agent` + `memory_store` + `embedder` (all three or
+      none): post-pass hook into `maybe_summarize_scene`. If any is
+      None, summarization is skipped — the DM turn is still persisted.
+    - `session_id` + `campaign_slug` are required so the summarizer
+      knows which session/campaign to write under. They are unused
+      when all three summarizer deps are None.
     """
+    # Memory query: happens ONCE per turn, before the retry loop. The
+    # scene and player input are fixed across retries, so the memory
+    # context is too. `canon_ctx` is semantic-only (validator scope);
+    # the DM sees episodic + semantic combined.
+    canon_ctx: list[MemoryCitation] = []
+    if memory_query is not None:
+        memory_seed = request.scene_description
+        if request.player_input:
+            memory_seed = f"{memory_seed}\n{request.player_input}"
+        episodic_ctx, semantic_ctx = memory_query(memory_seed, top_k=memory_top_k)
+        canon_ctx = semantic_ctx
+        # Update the request with the combined memory context so
+        # build_messages renders the ESTABLISHED CANON block.
+        request = request.model_copy(update={"memory_context": episodic_ctx + semantic_ctx})
+
+    # Build history AFTER the memory-context injection — the system +
+    # user messages need to include the canon block on attempt 1.
     max_attempts = 1 + max_retries
     history: list[ChatMessage] = list(dm_agent.build_messages(request))
     recorded_ordinals: list[int] = []
@@ -165,6 +236,7 @@ def run_dm_turn(
                 player_input=request.player_input,
                 dm_narration=narration,
                 rag_context=citations,
+                canon_context=canon_ctx,
             )
         )
 
@@ -175,6 +247,9 @@ def run_dm_turn(
                 player_input=request.player_input,
                 narration=narration,
                 model=dm_agent.model,
+                prompt_tokens=raw_response.prompt_tokens,
+                completion_tokens=raw_response.completion_tokens,
+                finish_reason=raw_response.finish_reason,
             )
             assert turn.id is not None
             if recorded_ordinals:
@@ -183,6 +258,23 @@ def run_dm_turn(
                     scene_id=scene_id,
                     turn_id=turn.id,
                     attempt_ordinals=recorded_ordinals,
+                )
+
+            # Post-pass summarizer trigger. All three deps must be
+            # configured; otherwise skip silently (M5-compatible path).
+            # Protocol errors propagate — they indicate misconfig, not
+            # a transient issue; the DM turn is already persisted.
+            if summarizer_agent is not None and memory_store is not None and embedder is not None:
+                maybe_summarize_scene(
+                    engine=engine,
+                    memory_store=memory_store,
+                    embedder=embedder,
+                    summarizer_agent=summarizer_agent,
+                    campaign_slug=campaign_slug,
+                    session_id=session_id,
+                    scene_id=scene_id,
+                    scene_description=request.scene_description,
+                    threshold=summarize_threshold,
                 )
             return DMTurnResult(narration=narration, turn_id=turn.id, attempts=attempt_idx)
 

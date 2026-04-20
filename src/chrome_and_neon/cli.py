@@ -319,8 +319,12 @@ def narrate(
 
     engine = open_engine(data_dir, slug)
     try:
-        _, scene_id = ensure_open_session_and_scene(engine)
+        session_id, scene_id = ensure_open_session_and_scene(engine)
         try:
+            # D13: signature now takes session_id + campaign_slug for the
+            # summarizer. Memory wiring (memory_query, summarizer_agent,
+            # memory_store, embedder) is E14's scope — leaving those None
+            # keeps the CLI on the M5-compatible path until E14 lands.
             result = run_dm_turn(
                 request=DMRequest(scene_description=scene, player_input=player),
                 dm_agent=dm_agent,
@@ -328,6 +332,8 @@ def narrate(
                 rag_query=rag_fn,
                 engine=engine,
                 scene_id=scene_id,
+                session_id=session_id,
+                campaign_slug=slug,
                 max_retries=settings.campaign.validator.max_retries,
             )
         except ValidatorExhaustedError as exc:

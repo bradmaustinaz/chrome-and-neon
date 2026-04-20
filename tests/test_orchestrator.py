@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine
@@ -10,7 +12,12 @@ from sqlmodel import Session as SASession
 from sqlmodel import select
 
 from chrome_and_neon.agents.dm import DMAgent, DMRequest
-from chrome_and_neon.agents.validator import RejectionCategory, ValidatorAgent
+from chrome_and_neon.agents.validator import (
+    RejectionCategory,
+    ValidatorAgent,
+    ValidatorRequest,
+)
+from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 from chrome_and_neon.orchestrator.run_dm_turn import (
     DMTurnResult,
@@ -22,12 +29,30 @@ from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import Turn, ValidationAttempt
 from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_scene
 
+# NOTE: `from chrome_and_neon.orchestrator import run_dm_turn as mod` returns
+# the function (not the module), because `orchestrator/__init__.py` re-exports
+# the `run_dm_turn` function under the same name and shadows the submodule at
+# the package-attribute level. To patch module-level names we grab the real
+# module object from `sys.modules`, which the import system populated before
+# the __init__ shadowing happened.
+_run_dm_turn_module = sys.modules["chrome_and_neon.orchestrator.run_dm_turn"]
+
 
 class _ScriptedChat:
-    """ChatFn that returns a scripted sequence of completion strings."""
+    """ChatFn that returns a scripted sequence of completion strings.
 
-    def __init__(self, contents: list[str]) -> None:
+    When `usage` is set, overrides default (0, 0, None) token/finish values;
+    callers that want real-looking token counts pass a list of (prompt,
+    completion, finish) triples aligned 1:1 with `contents`.
+    """
+
+    def __init__(
+        self,
+        contents: list[str],
+        usage: list[tuple[int, int, str | None]] | None = None,
+    ) -> None:
         self.contents = list(contents)
+        self.usage = list(usage) if usage is not None else None
         self.messages_seen: list[list[ChatMessage]] = []
 
     def __call__(
@@ -41,14 +66,24 @@ class _ScriptedChat:
     ) -> ChatResponse:
         self.messages_seen.append(list(messages))
         content = self.contents.pop(0)
+        if self.usage is not None:
+            prompt_tokens, completion_tokens, finish_reason = self.usage.pop(0)
+            return ChatResponse(
+                content=content,
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                finish_reason=finish_reason,
+            )
         return ChatResponse(content=content, model=model)
 
 
-def _make_engine_and_scene(tmp_path: Path) -> tuple[Engine, int]:
+def _make_engine_and_scene(tmp_path: Path) -> tuple[Engine, int, int, str]:
+    """Create a campaign and return (engine, session_id, scene_id, slug)."""
     create_campaign(tmp_path, name="Neon Dreams")
     engine = open_engine(tmp_path, "neon-dreams")
-    _, scene_id = ensure_open_session_and_scene(engine)
-    return engine, scene_id
+    session_id, scene_id = ensure_open_session_and_scene(engine)
+    return engine, session_id, scene_id, "neon-dreams"
 
 
 def _stub_rag_query(text: str, *, chunk_types: list[str], top_k: int) -> list[Citation]:
@@ -65,7 +100,7 @@ def _stub_rag_query(text: str, *, chunk_types: list[str], top_k: int) -> list[Ci
 
 
 def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(["The neon stutters."])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
@@ -79,6 +114,8 @@ def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> N
             rag_query=_stub_rag_query,
             engine=engine,
             scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
             max_retries=3,
         )
 
@@ -110,7 +147,7 @@ def _fail_json(category: str, reason: str, citation: Citation | None = None) -> 
 
 
 def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(["You hit for 7.", "The goon grunts."])
         val_chat = _ScriptedChat(
@@ -129,6 +166,8 @@ def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
             rag_query=_stub_rag_query,
             engine=engine,
             scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
             max_retries=3,
         )
 
@@ -150,7 +189,7 @@ def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
 def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
     tmp_path: Path,
 ) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(["You hit.", "The goon grunts."])
         val_chat = _ScriptedChat(
@@ -169,6 +208,8 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
             rag_query=_stub_rag_query,
             engine=engine,
             scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
             max_retries=3,
         )
 
@@ -190,7 +231,7 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 
 
 def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(["a", "b", "c", "d"])
         val_chat = _ScriptedChat([_fail_json("meta_break", f"r{i}") for i in range(4)])
@@ -205,6 +246,8 @@ def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> N
                 rag_query=_stub_rag_query,
                 engine=engine,
                 scene_id=scene_id,
+                session_id=session_id,
+                campaign_slug=slug,
                 max_retries=3,
             )
 
@@ -229,7 +272,7 @@ def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> N
 
 
 def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(["a", "b", "c", "d"])
         val_chat = _ScriptedChat(
@@ -250,6 +293,8 @@ def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> N
             rag_query=_stub_rag_query,
             engine=engine,
             scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
             max_retries=3,
         )
 
@@ -268,7 +313,7 @@ def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> N
 
 
 def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
-    engine, scene_id = _make_engine_and_scene(tmp_path)
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         # First DM call returns whitespace -> DMAgent.parse_response raises AgentError.
         # Orchestrator should record a MALFORMED attempt and retry.
@@ -285,6 +330,8 @@ def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
             rag_query=_stub_rag_query,
             engine=engine,
             scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
             max_retries=3,
         )
 
@@ -295,5 +342,259 @@ def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
         assert len(attempts) == 1
         assert attempts[0].category == "malformed"
         assert attempts[0].rejected_narration.strip() == ""
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# D13 — memory integration tests
+# ---------------------------------------------------------------------------
+
+
+def _mk_citation(
+    text: str,
+    *,
+    memory_type: str,
+    scene_id: int | None = 1,
+    subject: str | None = None,
+) -> MemoryCitation:
+    return MemoryCitation(
+        text=text,
+        memory_type=memory_type,
+        scene_id=scene_id,
+        turn_id_first=None,
+        turn_id_last=None,
+        subject=subject,
+        created_at_iso="2026-01-01T00:00:00+00:00",
+        score=0.9,
+    )
+
+
+def test_run_dm_turn_accepts_memory_query_and_injects_context(tmp_path: Path) -> None:
+    """When `memory_query` is supplied, the DM sees episodic+semantic in the user block."""
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
+    try:
+        dm_chat = _ScriptedChat(["The alley narrows."])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        ep_fact = _mk_citation("Earlier, rain began.", memory_type="episodic")
+        sem_fact = _mk_citation("Maya owes the PC a favor.", memory_type="semantic")
+
+        seed_seen: list[str] = []
+
+        def mem_query(
+            text: str, *, top_k: int
+        ) -> tuple[list[MemoryCitation], list[MemoryCitation]]:
+            seed_seen.append(text)
+            return [ep_fact], [sem_fact]
+
+        run_dm_turn(
+            request=DMRequest(
+                scene_description="An alley in Heywood.",
+                player_input="I check the corner.",
+            ),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
+            max_retries=3,
+            memory_query=mem_query,
+        )
+
+        # Memory query happened ONCE per turn, with combined seed.
+        assert len(seed_seen) == 1
+        assert "An alley in Heywood." in seed_seen[0]
+        assert "I check the corner." in seed_seen[0]
+
+        # DM's first user message should contain both memory items.
+        first_user_msg = dm_chat.messages_seen[0][1].content
+        assert "ESTABLISHED CANON:" in first_user_msg
+        assert "Earlier, rain began." in first_user_msg
+        assert "Maya owes the PC a favor." in first_user_msg
+        assert "[episodic]" in first_user_msg
+        assert "[semantic]" in first_user_msg
+    finally:
+        engine.dispose()
+
+
+def test_run_dm_turn_passes_canon_context_to_validator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validator receives semantic-only canon, NOT the combined episodic+semantic."""
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
+    try:
+        dm_chat = _ScriptedChat(["The alley narrows."])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        ep_fact = _mk_citation("Earlier, rain began.", memory_type="episodic")
+        sem_fact_a = _mk_citation("Maya owes the PC a favor.", memory_type="semantic")
+        sem_fact_b = _mk_citation("The Watson district is hostile.", memory_type="semantic")
+
+        def mem_query(
+            text: str, *, top_k: int
+        ) -> tuple[list[MemoryCitation], list[MemoryCitation]]:
+            return [ep_fact], [sem_fact_a, sem_fact_b]
+
+        # Spy on ValidatorRequest construction by monkeypatching invoke.
+        captured: list[ValidatorRequest] = []
+        original_invoke = validator.invoke
+
+        def spy_invoke(req: ValidatorRequest) -> Any:
+            captured.append(req)
+            return original_invoke(req)
+
+        monkeypatch.setattr(validator, "invoke", spy_invoke)
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Heywood alley."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
+            max_retries=3,
+            memory_query=mem_query,
+        )
+
+        assert len(captured) == 1
+        canon_texts = [c.text for c in captured[0].canon_context]
+        assert canon_texts == [
+            "Maya owes the PC a favor.",
+            "The Watson district is hostile.",
+        ]
+        # Episodic NOT leaking into validator's canon scope.
+        assert "Earlier, rain began." not in canon_texts
+    finally:
+        engine.dispose()
+
+
+def test_run_dm_turn_calls_summarizer_when_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When summarizer deps are present, maybe_summarize_scene is called post-pass."""
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
+    try:
+        dm_chat = _ScriptedChat(["A beat."])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        # Spy on maybe_summarize_scene where run_dm_turn looks it up.
+        calls: list[dict[str, Any]] = []
+
+        def spy_maybe(**kwargs: Any) -> None:
+            calls.append(kwargs)
+            return None
+
+        monkeypatch.setattr(_run_dm_turn_module, "maybe_summarize_scene", spy_maybe)
+
+        # Cheap sentinel deps — run_dm_turn just passes them through.
+        sentinel_summarizer = object()
+        sentinel_store = object()
+        sentinel_embedder = object()
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
+            max_retries=3,
+            summarizer_agent=sentinel_summarizer,  # type: ignore[arg-type]
+            memory_store=sentinel_store,  # type: ignore[arg-type]
+            embedder=sentinel_embedder,  # type: ignore[arg-type]
+            summarize_threshold=123,
+        )
+
+        assert len(calls) == 1
+        assert calls[0]["campaign_slug"] == slug
+        assert calls[0]["session_id"] == session_id
+        assert calls[0]["scene_id"] == scene_id
+        assert calls[0]["scene_description"] == "Scene."
+        assert calls[0]["threshold"] == 123
+        assert calls[0]["summarizer_agent"] is sentinel_summarizer
+        assert calls[0]["memory_store"] is sentinel_store
+        assert calls[0]["embedder"] is sentinel_embedder
+    finally:
+        engine.dispose()
+
+
+def test_run_dm_turn_skips_summarizer_when_not_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without all three summarizer deps, maybe_summarize_scene is NOT called."""
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
+    try:
+        dm_chat = _ScriptedChat(["A beat."])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        calls: list[dict[str, Any]] = []
+
+        def spy_maybe(**kwargs: Any) -> None:
+            calls.append(kwargs)
+
+        monkeypatch.setattr(_run_dm_turn_module, "maybe_summarize_scene", spy_maybe)
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
+            max_retries=3,
+            # summarizer_agent / memory_store / embedder all default None
+        )
+
+        assert calls == []
+    finally:
+        engine.dispose()
+
+
+def test_run_dm_turn_records_turn_with_real_token_counts(tmp_path: Path) -> None:
+    """record_turn gets real prompt/completion token counts from raw_response."""
+    engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
+    try:
+        dm_chat = _ScriptedChat(
+            ["A beat."],
+            usage=[(100, 200, "stop")],
+        )
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=slug,
+            max_retries=3,
+        )
+
+        with SASession(engine) as db:
+            turn = next(iter(db.scalars(select(Turn))))
+        assert turn.prompt_tokens == 100
+        assert turn.completion_tokens == 200
+        assert turn.finish_reason == "stop"
     finally:
         engine.dispose()
