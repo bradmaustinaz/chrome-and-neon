@@ -85,10 +85,12 @@ def query_semantic(
     [vec] = embedder.embed_batch([text])
     where = {"subject": subject} if subject is not None else None
     raw = store.query_semantic(embedding=vec, top_k=top_k, where=where)
-    citations = _build_citations(raw, memory_type=MemoryRecordType.SEMANTIC.value)
-    # Filter superseded facts — they remain in Chroma for audit but must
-    # not reach the DM or validator.
-    return [c for c in citations if _not_superseded(raw, c)]
+    # Drop superseded facts BEFORE building citations — they remain in
+    # Chroma for audit but must not reach the DM or validator. Filtering
+    # pre-build keeps the metadata alongside each record so we don't have
+    # to match-back by (text, created_at_iso) later.
+    raw = _drop_superseded(raw)
+    return _build_citations(raw, memory_type=MemoryRecordType.SEMANTIC.value)
 
 
 def query_npc(
@@ -161,22 +163,39 @@ def _maybe_str(v: Any) -> str | None:
     return None if sv == "" else sv
 
 
-def _not_superseded(raw: dict[str, Any], citation: MemoryCitation) -> bool:
-    """True if the citation's corresponding raw-metadata has empty `superseded_by_id`.
+def _drop_superseded(raw: dict[str, Any]) -> dict[str, Any]:
+    """Return a new raw-shaped dict with superseded records removed.
 
-    The zip over raw metadatas and the built citation list is parallel —
-    we find the citation's index by matching its `text` + `created_at_iso`
-    (a pair that is effectively unique per campaign; collisions are
-    acceptable since two identical facts would both be filtered the same
-    way).
+    Chroma returns four parallel arrays (ids / documents / metadatas /
+    distances) nested under a per-query-index outer list. We keep only
+    positions where `metadatas[i].get("superseded_by_id", "")` is empty
+    — i.e., the record has not been replaced by a newer fact.
+
+    Filtering at this layer (before `_build_citations`) is preferred
+    over matching citations back to raw metadata after the fact: the
+    parallel indexing is intact here, so no (text, created_at_iso)
+    back-lookup is needed.
     """
-    metas = (raw.get("metadatas") or [[]])[0]
+    ids = (raw.get("ids") or [[]])[0]
     docs = (raw.get("documents") or [[]])[0]
-    for doc, meta in zip(docs, metas, strict=True):
-        if (
-            str(doc) == citation.text
-            and str(meta.get("created_at_iso", "")) == citation.created_at_iso
-        ):
-            return str(meta.get("superseded_by_id", "")) == ""
-    # Should never happen; if it does, fail open (include the citation).
-    return True
+    metas = (raw.get("metadatas") or [[]])[0]
+    dists = (raw.get("distances") or [[]])[0]
+
+    kept_ids: list[str] = []
+    kept_docs: list[str] = []
+    kept_metas: list[dict[str, Any]] = []
+    kept_dists: list[float] = []
+    for _id, doc, meta, dist in zip(ids, docs, metas, dists, strict=True):
+        if str(meta.get("superseded_by_id", "")) != "":
+            continue
+        kept_ids.append(_id)
+        kept_docs.append(doc)
+        kept_metas.append(meta)
+        kept_dists.append(dist)
+
+    return {
+        "ids": [kept_ids],
+        "documents": [kept_docs],
+        "metadatas": [kept_metas],
+        "distances": [kept_dists],
+    }
