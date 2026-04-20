@@ -90,11 +90,12 @@ def test_dm_contradicting_canon_is_rejected_with_canon_contradiction(tmp_path: P
         val_chat = _ScriptedChat(
             [
                 (
-                    '{"verdict":{"kind":"fail","category":"canon_contradiction",'
+                    '{"reasoning":"DM narrates both hands; canon says left arm was lost.",'
+                    '"verdict":{"kind":"fail","category":"canon_contradiction",'
                     '"reason":"DM said Maya has both hands but canon says she lost her left arm '
                     'in the 4th Corp War.","citation":null}}'
                 ),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
 

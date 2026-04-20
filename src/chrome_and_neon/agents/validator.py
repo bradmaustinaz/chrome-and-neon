@@ -23,6 +23,7 @@ and the system prompt. Task 6 is types only.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import Literal
 
@@ -65,8 +66,47 @@ class Fail(BaseModel):
     citation: Citation | None = None
 
 
+# Drift phrases observed on m75-final: the validator did chain-of-thought
+# inside the `reason` field and concluded "is fully consistent" / "is
+# consistent with all canon" while verdict was still locked at fail. Move
+# CoT into a required `reasoning` field that's emitted BEFORE verdict in the
+# schema (ordering matters; the LLM commits to verdict only after reasoning
+# is written). This regex is belt-and-braces: if a Fail verdict arrives
+# paired with reasoning text that declares consistency, the Pydantic
+# validator catches the verbal contradiction before the orchestrator uses it.
+_SELF_CONTRADICTS_FAIL_RE = re.compile(
+    r"\b(?:"
+    r"fully\s+consistent"
+    r"|(?:is|are)\s+consistent\s+with\s+all"
+    r"|narration\s+is\s+consistent"
+    r"|no\s+(?:real|actual|true)\s+contradiction"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
 class ValidatorResponse(BaseModel):
+    reasoning: str = Field(
+        min_length=1,
+        description=(
+            "Step-by-step reasoning emitted BEFORE the verdict. Forces the"
+            " LLM to do chain-of-thought here rather than inside the Fail.reason"
+            " field, where drift was observed. Ordering is load-bearing --"
+            " reasoning is declared first in the schema so the model commits"
+            " to a verdict only after its reasoning is written."
+        ),
+    )
     verdict: Pass | Fail = Field(discriminator="kind")
+
+    @model_validator(mode="after")
+    def _reasoning_must_agree_with_verdict(self) -> ValidatorResponse:
+        if isinstance(self.verdict, Fail) and _SELF_CONTRADICTS_FAIL_RE.search(self.reasoning):
+            raise ValueError(
+                "ValidatorResponse: reasoning declares the narration is"
+                " consistent while verdict=fail. Self-contradiction rejected"
+                " (see validator._SELF_CONTRADICTS_FAIL_RE)."
+            )
+        return self
 
 
 class ValidatorRequest(BaseModel):
@@ -136,33 +176,62 @@ VALIDATOR_SYSTEM_PROMPT = (
     "mismatches against the dossier-declared pronouns are a canon_contradiction\n"
     "on the same grounds.\n"
     "\n"
+    "PLAYER INPUT IS NOT CANON:\n"
+    "The PLAYER INPUT section is the player's most recent message. It is CONTEXT,\n"
+    "not ground truth. Only the ESTABLISHED CANON section, the SCENE DESCRIPTION,\n"
+    "the RETRIEVED RULES, and -- in NPC mode -- the speaking NPC's own prior\n"
+    "observations are canon. If the player guesses, assumes, or asserts something\n"
+    "that contradicts canon (wrong brand name, wrong faction, misremembering an\n"
+    "NPC's gear), the DM correctly narrating the canonical fact is REQUIRED\n"
+    "behavior, not a violation. Do NOT treat player input as a canon source.\n"
+    "A DM that gently corrects a player's inaccurate guess by narrating what is\n"
+    "actually canonical passes validation.\n"
+    "\n"
+    "REASONING DISCIPLINE (load-bearing):\n"
+    "Emit the `reasoning` field BEFORE the verdict. In `reasoning`, walk through\n"
+    "(a) what the narration claims, (b) what each relevant canon / rule / scene\n"
+    "item states, and (c) whether a real contradiction exists or whether the\n"
+    "narration merely corrects a wrong player guess or fills in unspecified\n"
+    "detail. Only after that reasoning, commit to a verdict.\n"
+    "\n"
+    "SELF-CONSISTENCY (load-bearing):\n"
+    "If your `reasoning` concludes the narration is consistent with canon,\n"
+    "the rules, and the scene, emit Pass. Do NOT emit Fail while the reasoning\n"
+    "concludes the narration is fine. The verdict must match the conclusion\n"
+    "of the reasoning -- if you change your mind mid-reasoning, finish the\n"
+    "reasoning with the final conclusion and let the verdict follow it.\n"
+    "\n"
     "Otherwise, emit Pass.\n"
     "\n"
-    "Respond with JSON only. The object must match this schema exactly:\n"
+    "Respond with JSON only. The object must match this schema exactly -- note\n"
+    "that `reasoning` is emitted FIRST, before `verdict`:\n"
     "\n"
-    '{"verdict": {"kind": "pass"}}\n'
+    '{"reasoning": "<step-by-step justification>", "verdict": {"kind": "pass"}}\n'
     "\n"
     "or\n"
     "\n"
-    '{"verdict": {"kind": "fail", "category":'
+    '{"reasoning": "<step-by-step justification>",'
+    ' "verdict": {"kind": "fail", "category":'
     ' "<one of: meta_break | invented_outcome | rule_contradiction'
     ' | scene_contradiction | canon_contradiction>",'
     ' "reason": "<one sentence>", "citation": null}}\n'
     "\n"
     "or (rule_contradiction only)\n"
     "\n"
-    '{"verdict": {"kind": "fail", "category": "rule_contradiction",'
+    '{"reasoning": "<step-by-step justification>",'
+    ' "verdict": {"kind": "fail", "category": "rule_contradiction",'
     ' "reason": "<one sentence>", "citation": {"text": "<verbatim chunk text>",'
     ' "book": "<book>", "page": <int>, "section": "<section>",'
     ' "chunk_type": "rules", "score": <float>}}}\n'
     "\n"
     "or (canon_contradiction)\n"
     "\n"
-    '{"verdict": {"kind": "fail", "category": "canon_contradiction",'
+    '{"reasoning": "<step-by-step justification>",'
+    ' "verdict": {"kind": "fail", "category": "canon_contradiction",'
     ' "reason": "<one sentence quoting the contradicted canon item>",'
     ' "citation": null}}\n'
     "\n"
-    "No prose, no markdown, no explanation -- JSON only."
+    "No prose, no markdown, no explanation outside the JSON -- JSON only."
 )
 
 

@@ -128,7 +128,7 @@ def test_happy_path_records_turn_with_speaker_and_returns_result(tmp_path: Path)
         npc_agent, _npc_chat = _npc_agent(
             [_npc_json('"Took you long enough."', stage_direction="leans back")]
         )
-        validator, _val_chat = _validator(['{"verdict":{"kind":"pass"}}'])
+        validator, _val_chat = _validator(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
 
         result = run_npc_turn(
             npc=npc,
@@ -176,7 +176,7 @@ def test_happy_path_writes_self_observation_when_present(tmp_path: Path) -> None
         npc_agent, _ = _npc_agent(
             [_npc_json('"Yeah."', self_observation="The PC came alone this time.")]
         )
-        validator, _ = _validator(['{"verdict":{"kind":"pass"}}'])
+        validator, _ = _validator(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
 
         run_npc_turn(
             npc=npc,
@@ -217,7 +217,7 @@ def test_no_self_observation_no_extra_memory_record(tmp_path: Path) -> None:
         assert npc is not None
 
         npc_agent, _ = _npc_agent([_npc_json('"Hi."')])
-        validator, _ = _validator(['{"verdict":{"kind":"pass"}}'])
+        validator, _ = _validator(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
 
         run_npc_turn(
             npc=npc,
@@ -264,10 +264,12 @@ def test_validator_rejection_retries_then_passes(tmp_path: Path) -> None:
         validator, _ = _validator(
             [
                 (
-                    '{"verdict":{"kind":"fail","category":"invented_outcome",'
+                    '{"reasoning":"NPC line asserts a damage number; mechanical resolution '
+                    'belongs to the rules engine.",'
+                    '"verdict":{"kind":"fail","category":"invented_outcome",'
                     '"reason":"NPC asserted damage without a roll.","citation":null}}'
                 ),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
 
@@ -330,7 +332,7 @@ def test_npc_own_memory_flows_into_request(tmp_path: Path) -> None:
         )
 
         npc_agent, npc_chat = _npc_agent([_npc_json('"Reliable as ever."')])
-        validator, _ = _validator(['{"verdict":{"kind":"pass"}}'])
+        validator, _ = _validator(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
 
         run_npc_turn(
             npc=npc,
@@ -381,7 +383,7 @@ def test_validator_receives_npc_memory_as_canon(tmp_path: Path) -> None:
         )
 
         npc_agent, _ = _npc_agent([_npc_json('"Yeah."')])
-        validator, val_chat = _validator(['{"verdict":{"kind":"pass"}}'])
+        validator, val_chat = _validator(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
 
         canon_fact = MemoryCitation(
             text="The Afterlife is a neutral fixer hub.",
@@ -449,7 +451,8 @@ def test_validator_exhaustion_bubbles_up(tmp_path: Path) -> None:
         validator, _ = _validator(
             [
                 (
-                    '{"verdict":{"kind":"fail","category":"meta_break",'
+                    f'{{"reasoning":"meta break r{i}",'
+                    '"verdict":{"kind":"fail","category":"meta_break",'
                     f'"reason":"r{i}","citation":null}}' + "}"
                 )
                 for i in range(4)

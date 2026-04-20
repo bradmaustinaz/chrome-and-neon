@@ -46,23 +46,65 @@ def test_fail_rejects_empty_reason() -> None:
 
 
 def test_validator_response_discriminates_pass() -> None:
-    r = ValidatorResponse.model_validate({"verdict": {"kind": "pass"}})
+    r = ValidatorResponse.model_validate(
+        {"reasoning": "Narration is consistent.", "verdict": {"kind": "pass"}}
+    )
     assert isinstance(r.verdict, Pass)
 
 
 def test_validator_response_discriminates_fail() -> None:
     r = ValidatorResponse.model_validate(
         {
+            "reasoning": "Narration addresses the player as 'user'.",
             "verdict": {
                 "kind": "fail",
                 "category": "meta_break",
                 "reason": "Addressed the player as user.",
                 "citation": None,
-            }
+            },
         }
     )
     assert isinstance(r.verdict, Fail)
     assert r.verdict.category == RejectionCategory.META_BREAK
+
+
+def test_validator_response_requires_reasoning_field() -> None:
+    """Validator must emit CoT `reasoning` BEFORE verdict.
+
+    Prevents the drift we saw on m75-final where the LLM locked in
+    `verdict=fail` then used `reason` as a CoT scratchpad and talked
+    itself into 'actually the narration is consistent' -- producing a
+    Fail verdict whose reason text said Pass.
+    """
+    with pytest.raises(ValidationError):
+        ValidatorResponse.model_validate({"verdict": {"kind": "pass"}})
+
+
+def test_validator_response_rejects_empty_reasoning() -> None:
+    with pytest.raises(ValidationError):
+        ValidatorResponse.model_validate({"reasoning": "", "verdict": {"kind": "pass"}})
+
+
+def test_validator_response_rejects_contradictory_verdict() -> None:
+    """Self-consistency: verdict=fail with reasoning that concludes 'consistent' is invalid.
+
+    Matches the m75-final drift scenario where reason text said
+    'Re-evaluating: the narration is consistent with all canon items.'
+    while the verdict field was still 'fail'. The Pydantic validator
+    catches the verbal contradiction before it reaches the orchestrator.
+    """
+    with pytest.raises(ValidationError):
+        ValidatorResponse.model_validate(
+            {
+                "reasoning": "Re-evaluating: the narration is fully consistent with all canon.",
+                "verdict": {
+                    "kind": "fail",
+                    "category": "canon_contradiction",
+                    "reason": "DM contradicted canon.",
+                    "citation": None,
+                },
+            }
+        )
 
 
 def test_validator_request_fields() -> None:
@@ -119,7 +161,7 @@ def _stub_request() -> ValidatorRequest:
 
 
 def test_validator_agent_sets_response_format_to_json_object() -> None:
-    fake = _FakeChat(content='{"verdict":{"kind":"pass"}}')
+    fake = _FakeChat(content='{"reasoning":"ok","verdict":{"kind":"pass"}}')
     agent = ValidatorAgent(chat_fn=fake, model="sonnet", temperature=0.0)
     # build_messages is NotImplementedError until Task 8 — call parse_response directly.
     response = ValidatorResponse.model_validate_json(fake.content)
@@ -129,7 +171,7 @@ def test_validator_agent_sets_response_format_to_json_object() -> None:
 
 
 def test_validator_parse_response_pass() -> None:
-    fake = _FakeChat(content='{"verdict":{"kind":"pass"}}')
+    fake = _FakeChat(content='{"reasoning":"ok","verdict":{"kind":"pass"}}')
     agent = ValidatorAgent(chat_fn=fake, model="m")
     result = agent.parse_response(fake.content, _stub_request())
     assert isinstance(result.verdict, Pass)
@@ -137,7 +179,8 @@ def test_validator_parse_response_pass() -> None:
 
 def test_validator_parse_response_fail_without_citation() -> None:
     text = (
-        '{"verdict":{"kind":"fail",'
+        '{"reasoning":"DM refused to play the scene.",'
+        '"verdict":{"kind":"fail",'
         '"category":"meta_break",'
         '"reason":"refused in-character",'
         '"citation":null}}'
@@ -156,7 +199,8 @@ def test_validator_parse_response_fail_with_citation() -> None:
         '"chunk_type":"rules","score":0.88}'
     )
     text = (
-        '{"verdict":{"kind":"fail",'
+        '{"reasoning":"DM states armor negates damage; rulebook says armor halves it.",'
+        '"verdict":{"kind":"fail",'
         '"category":"rule_contradiction",'
         '"reason":"armor does not halve damage",'
         f'"citation":{citation_payload}' + "}}"
@@ -170,7 +214,8 @@ def test_validator_parse_response_fail_with_citation() -> None:
 
 def test_validator_rule_contradiction_without_citation_is_protocol_error() -> None:
     text = (
-        '{"verdict":{"kind":"fail",'
+        '{"reasoning":"contradicts a rule",'
+        '"verdict":{"kind":"fail",'
         '"category":"rule_contradiction",'
         '"reason":"contradicts a rule",'
         '"citation":null}}'
@@ -270,7 +315,8 @@ def test_canon_contradiction_category_in_enum() -> None:
 
 def test_canon_contradiction_round_trips() -> None:
     text = (
-        '{"verdict":{"kind":"fail",'
+        '{"reasoning":"DM narrates both arms; canon says left arm was lost.",'
+        '"verdict":{"kind":"fail",'
         '"category":"canon_contradiction",'
         '"reason":"DM said Maya has both arms but canon says she lost her left arm.",'
         '"citation":null}}'
@@ -285,7 +331,8 @@ def test_canon_contradiction_round_trips() -> None:
 def test_canon_contradiction_does_not_require_citation() -> None:
     """Citation-required guard must only fire for RULE_CONTRADICTION."""
     text = (
-        '{"verdict":{"kind":"fail",'
+        '{"reasoning":"DM narrates both arms; canon says left arm was lost.",'
+        '"verdict":{"kind":"fail",'
         '"category":"canon_contradiction",'
         '"reason":"DM said Maya has both arms but canon says she lost her left arm.",'
         '"citation":null}}'
@@ -321,6 +368,87 @@ def test_build_messages_renders_canon_context_when_present() -> None:
     user = msgs[1].content
     assert "ESTABLISHED CANON:" in user
     assert "Maya lost her left arm" in user
+
+
+# --- N1: validator reasoning discipline (CoT + player-input-isn't-canon +
+#         self-consistency) --------------------------------------------------
+
+
+def test_validator_prompt_requires_reasoning_before_verdict() -> None:
+    """System prompt must instruct the LLM to emit reasoning BEFORE verdict.
+
+    The schema order (reasoning first, verdict second) is load-bearing:
+    the model commits to its verdict only after its reasoning is written,
+    which prevents the drift seen on m75-final where `reason` was used as
+    a CoT scratchpad and the verdict locked-in contradicted the conclusion.
+    """
+    prompt = VALIDATOR_SYSTEM_PROMPT.lower()
+    assert "reasoning" in prompt, "prompt must name the reasoning field"
+    # The prompt must establish temporal ordering -- reasoning precedes verdict.
+    assert "before" in prompt and "verdict" in prompt, (
+        "prompt must say reasoning is emitted before the verdict"
+    )
+
+
+def test_validator_prompt_player_input_is_not_canon() -> None:
+    """The DM correctly contradicting a wrong player guess is not a violation.
+
+    Prompt must explicitly say player input is context, not ground truth.
+    Without this clause the validator over-rejects -- the m75-final smoke
+    surfaced a rejection where the player guessed "Raven Microcybernetics"
+    and the DM correctly narrated "Militech" from canon.
+    """
+    prompt = VALIDATOR_SYSTEM_PROMPT.lower()
+    assert "player input" in prompt
+    # The prompt must make clear that a correct contradiction is required,
+    # not a violation. We check for the key phrase concept.
+    assert (
+        "not canon" in prompt
+        or "not ground truth" in prompt
+        or "is not canon" in prompt
+        or "player input is context" in prompt
+    ), "prompt must say player input is not canon / not ground truth"
+
+
+def test_validator_prompt_self_consistency_rule() -> None:
+    """Prompt must tell the LLM not to emit Fail when reasoning concludes Pass.
+
+    Belt-and-braces for the `_SELF_CONTRADICTS_FAIL_RE` Pydantic guard --
+    the prompt nudges the model toward consistent verdicts upstream.
+    """
+    prompt = VALIDATOR_SYSTEM_PROMPT.lower()
+    assert "consistent" in prompt, "prompt must mention self-consistency"
+    # Either a direct instruction ("if reasoning concludes ... emit Pass")
+    # or an explicit ban on the drift pattern ("do not emit Fail while ...").
+    assert (
+        ("consistent" in prompt and "pass" in prompt)
+        or ("do not emit fail" in prompt)
+        or ("emit pass" in prompt)
+    )
+
+
+def test_validator_correct_contradiction_of_wrong_player_guess_passes() -> None:
+    """Round-trip: a scripted Pass for a DM that correctly corrects the player.
+
+    Scenario mirrors the m75-final incident:
+    - Player: "Are you Raven Microcybernetics?"
+    - Canon: NPC uses Militech cyberware.
+    - DM narrates the correct brand (Militech), implicitly contradicting the guess.
+    - Validator must emit Pass -- the correction IS the required behavior.
+
+    The scripted JSON must include the required `reasoning` field and pass
+    the self-consistency check (reasoning aligned with verdict).
+    """
+    text = (
+        '{"reasoning":"Player guessed Raven; canon says Militech. DM'
+        " correctly narrated the cyberware brand as Militech. Correcting"
+        " an inaccurate player guess is required behavior, not a"
+        ' violation.",'
+        '"verdict":{"kind":"pass"}}'
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    result = agent.parse_response(text, _stub_request())
+    assert isinstance(result.verdict, Pass)
 
 
 def test_build_messages_omits_canon_block_when_empty() -> None:

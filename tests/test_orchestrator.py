@@ -110,7 +110,7 @@ def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> N
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("The neon stutters.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
 
@@ -143,11 +143,13 @@ def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> N
 def _fail_json(category: str, reason: str, citation: Citation | None = None) -> str:
     if citation is None:
         return (
-            f'{{"verdict":{{"kind":"fail",'
+            f'{{"reasoning":"{reason}",'
+            f'"verdict":{{"kind":"fail",'
             f'"category":"{category}","reason":"{reason}","citation":null}}}}'
         )
     return (
-        f'{{"verdict":{{"kind":"fail",'
+        f'{{"reasoning":"{reason}",'
+        f'"verdict":{{"kind":"fail",'
         f'"category":"{category}","reason":"{reason}",'
         f'"citation":{citation.model_dump_json()}' + "}}}"
     )
@@ -160,7 +162,7 @@ def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "You asserted a hit without a roll."),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
@@ -202,7 +204,7 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "Asserted a hit."),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
@@ -287,7 +289,7 @@ def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> N
                 _fail_json("meta_break", "r1"),
                 _fail_json("meta_break", "r2"),
                 _fail_json("meta_break", "r3"),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
@@ -329,7 +331,7 @@ def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
         # DMProtocolError (subclass of AgentError). Orchestrator records a
         # MALFORMED attempt and retries. Second DM emits a valid JSON envelope.
         dm_chat = _ScriptedChat(["   ", _dm_json("The rain falls.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -386,7 +388,7 @@ def test_run_dm_turn_accepts_memory_query_and_injects_context(tmp_path: Path) ->
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -440,7 +442,7 @@ def test_run_dm_turn_passes_canon_context_to_validator(
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -495,7 +497,7 @@ def test_run_dm_turn_calls_summarizer_when_configured(
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("A beat.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -549,7 +551,7 @@ def test_run_dm_turn_skips_summarizer_when_not_configured(
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("A beat.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -586,7 +588,7 @@ def test_run_dm_turn_records_turn_with_real_token_counts(tmp_path: Path) -> None
             [_dm_json("A beat.")],
             usage=[(100, 200, "stop")],
         )
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 

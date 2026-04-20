@@ -111,9 +111,13 @@ def _simple_chat_script(
     from chrome_and_neon.openrouter import ChatMessage
 
     verdict = (
-        '{"verdict":{"kind":"pass"}}'
+        '{"reasoning":"ok","verdict":{"kind":"pass"}}'
         if validator_pass
-        else '{"verdict":{"kind":"fail","category":"meta_break","reason":"x","citation":null}}'
+        else (
+            '{"reasoning":"meta break",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"x","citation":null}}'
+        )
     )
     dm_envelope = _json.dumps({"narration": dm_narration, "delegated_lines": []})
     call_state = {"dm_calls": 0, "validator_calls": 0, "summarizer_calls": 0}

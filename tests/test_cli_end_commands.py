@@ -109,9 +109,13 @@ def _build_chat_fake(
         "summarizer_calls": 0,
     }
     verdict = (
-        '{"verdict":{"kind":"pass"}}'
+        '{"reasoning":"ok","verdict":{"kind":"pass"}}'
         if validator_pass
-        else '{"verdict":{"kind":"fail","category":"meta_break","reason":"x","citation":null}}'
+        else (
+            '{"reasoning":"meta break",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"x","citation":null}}'
+        )
     )
     dm_envelope = _json.dumps({"narration": dm_narration, "delegated_lines": []})
 

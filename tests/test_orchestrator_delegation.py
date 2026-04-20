@@ -115,7 +115,7 @@ def test_no_factory_no_delegations_records_only_dm_turn(tmp_path: Path) -> None:
     engine, _store, _embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("The alley is quiet.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
 
@@ -154,7 +154,7 @@ def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> N
             dossier_text="x",
         )
         dm_chat = _ScriptedChat([_dm_json("Quiet.")])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
         factory = _factory_from_scripts({"maya": []})
@@ -208,7 +208,12 @@ def test_one_delegation_spawns_one_npc_turn_in_ordinal_order(tmp_path: Path) -> 
             ]
         )
         # Validator: first call validates DM narration, second call validates NPC.
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(
+            [
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+            ]
+        )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
         factory = _factory_from_scripts({"maya": [_npc_json('"Took you long enough."')]})
@@ -278,9 +283,9 @@ def test_two_delegations_spawn_two_npc_turns(tmp_path: Path) -> None:
         )
         val_chat = _ScriptedChat(
             [
-                '{"verdict":{"kind":"pass"}}',  # DM
-                '{"verdict":{"kind":"pass"}}',  # Maya
-                '{"verdict":{"kind":"pass"}}',  # Rex
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # DM
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # Maya
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # Rex
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
@@ -334,7 +339,9 @@ def test_unseeded_slug_triggers_dm_retry(tmp_path: Path) -> None:
                 _dm_json("Scene settles."),  # retry with no delegation
             ]
         )
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])  # second DM passes
+        val_chat = _ScriptedChat(
+            ['{"reasoning":"ok","verdict":{"kind":"pass"}}']
+        )  # second DM passes
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
         factory = _factory_from_scripts({})
@@ -423,7 +430,12 @@ def test_dossier_facts_always_flow_into_validator_canon_for_seeded_npcs(
                 )
             ]
         )
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(
+            [
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+            ]
+        )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
 
@@ -489,7 +501,12 @@ def test_summarizer_only_runs_after_last_npc_turn(
                 )
             ]
         )
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(
+            [
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
+            ]
+        )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
         factory = _factory_from_scripts({"maya": [_npc_json('"Hi."')]})

@@ -106,7 +106,7 @@ def _fake_chat(**kwargs: object) -> ChatResponse:
         )
     # Validator path (the only other JSON-mode caller in this test fixture).
     return ChatResponse(
-        content='{"verdict":{"kind":"pass"}}',
+        content='{"reasoning":"ok","verdict":{"kind":"pass"}}',
         model=str(kwargs["model"]),
         prompt_tokens=5,
         completion_tokens=3,

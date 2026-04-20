@@ -68,7 +68,7 @@ def _default_chat_fake(
             content='{"narration": "A quiet street.", "delegated_lines": []}', model=model
         )
     if "silent referee" in system:
-        return ChatResponse(content='{"verdict":{"kind":"pass"}}', model=model)
+        return ChatResponse(content='{"reasoning":"ok","verdict":{"kind":"pass"}}', model=model)
     raise AssertionError(f"unexpected chat call in seed-npc test; system prompt: {system[:80]!r}")
 
 
@@ -439,7 +439,7 @@ def _chat_router(
             )
         if "silent referee" in system:
             return ChatResponse(
-                content='{"verdict":{"kind":"pass"}}',
+                content='{"reasoning":"ok","verdict":{"kind":"pass"}}',
                 model=model,
                 prompt_tokens=1,
                 completion_tokens=1,

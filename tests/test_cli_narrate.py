@@ -63,13 +63,29 @@ def test_narrate_exhaustion_exits_nonzero_and_writes_orphans(data_env: Path) -> 
     # DM + validator alternate: 4 DM calls, 4 validator rejections.
     script = [
         _dm_json("narration A"),
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r1","citation":null}}',
+        (
+            '{"reasoning":"meta break in narration A",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r1","citation":null}}'
+        ),
         _dm_json("narration B"),
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r2","citation":null}}',
+        (
+            '{"reasoning":"meta break in narration B",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r2","citation":null}}'
+        ),
         _dm_json("narration C"),
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r3","citation":null}}',
+        (
+            '{"reasoning":"meta break in narration C",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r3","citation":null}}'
+        ),
         _dm_json("narration D"),
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r4","citation":null}}',
+        (
+            '{"reasoning":"meta break in narration D",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r4","citation":null}}'
+        ),
     ]
     fake = _chat_script(script)
 
