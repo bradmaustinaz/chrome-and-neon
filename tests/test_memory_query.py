@@ -85,6 +85,7 @@ class TestMemoryCitation:
         c = MemoryCitation(
             text="x",
             memory_type="episodic",
+            chroma_id="ep_test_0001",
             scene_id=1,
             turn_id_first=None,
             turn_id_last=None,

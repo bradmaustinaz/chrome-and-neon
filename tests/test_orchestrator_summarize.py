@@ -391,13 +391,13 @@ class TestEmptySceneAboveThreshold:
             engine.dispose()
 
 
-class TestSupersedesDropped:
-    """Lock-in test for the M6 scope boundary: supersedes_ids are dropped."""
+class TestSupersedesTranslation:
+    """End-to-end supersession: LLM quotes real chroma_ids, writer flags the prior row."""
 
-    def test_supersedes_ids_are_dropped_in_m6(self, tmp_path: Path) -> None:
+    def test_supersedes_ids_translate_to_real_chroma_ids(self, tmp_path: Path) -> None:
         engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
         try:
-            # Prime: an existing semantic fact that a new one might "supersede".
+            # Prime: an existing semantic fact the summarizer might supersede.
             prior_id = memory_semantic.write_fact(
                 engine=engine,
                 store=store,
@@ -421,7 +421,9 @@ class TestSupersedesDropped:
                 completion_tokens=2500,
             )
 
-            # Summarizer emits a fact with supersedes_ids = ["some-handle"].
+            # Summarizer emits a fact with supersedes_ids = [<real prior_id>].
+            # The prompt renders `[id=<prior_id>]`, so a well-behaved LLM
+            # quotes it back verbatim.
             chat = _ScriptedChat(
                 [
                     _happy_summary_json(
@@ -431,7 +433,7 @@ class TestSupersedesDropped:
                                 "fact_text": "Maya now works out of Watson.",
                                 "subject": "Maya",
                                 "fact_category": "npc",
-                                "supersedes_ids": ["some-handle"],
+                                "supersedes_ids": [prior_id],
                             }
                         ],
                     )
@@ -452,12 +454,82 @@ class TestSupersedesDropped:
             )
 
             assert report is not None
-            # New fact was written, but the supersession signal was dropped:
-            # `superseded` == 0 in M6.
             assert report.semantic_written == 1
+            # The supersession was applied end-to-end.
+            assert report.superseded == 1
+
+            # The prior fact's SQLite row now points at the new one.
+            with SASession(engine) as db:
+                prior_row = db.scalars(
+                    select(MemoryRecord).where(MemoryRecord.chroma_id == prior_id)
+                ).one()
+            assert prior_row.superseded_by_id is not None
+            assert prior_row.superseded_by_id != prior_id
+        finally:
+            engine.dispose()
+
+    def test_hallucinated_supersedes_ids_are_silently_dropped(self, tmp_path: Path) -> None:
+        """Ids the LLM invents (not present in the candidate set) are dropped."""
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            # Prime a real prior fact. The hallucinated id below is NOT this one.
+            prior_id = memory_semantic.write_fact(
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=scene_id,
+                source_turn_id=None,
+                subject="Maya",
+                fact_category="npc",
+                fact_text="Maya works out of Heywood.",
+                created_at=datetime(2026, 4, 18, 12, 0, 0, tzinfo=UTC),
+            )
+
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input="Visit Maya.",
+                narration="She's moved.",
+                prompt_tokens=2500,
+                completion_tokens=2500,
+            )
+
+            chat = _ScriptedChat(
+                [
+                    _happy_summary_json(
+                        episodic="Maya moved her clinic.",
+                        semantic_facts=[
+                            {
+                                "fact_text": "Maya now works out of Watson.",
+                                "subject": "Maya",
+                                "fact_category": "npc",
+                                "supersedes_ids": ["hallucinated-id-not-in-prompt"],
+                            }
+                        ],
+                    )
+                ]
+            )
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            report = maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="Ripperdoc clinic relocation.",
+                threshold=4000,
+            )
+
+            assert report is not None
+            assert report.semantic_written == 1
+            # Hallucinated id was dropped; nothing was superseded.
             assert report.superseded == 0
 
-            # The prior fact's SQLite row is still NOT superseded.
+            # The real prior row is unchanged.
             with SASession(engine) as db:
                 prior_row = db.scalars(
                     select(MemoryRecord).where(MemoryRecord.chroma_id == prior_id)

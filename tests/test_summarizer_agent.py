@@ -75,6 +75,7 @@ def _stub_citation(
     return MemoryCitation(
         text=text,
         memory_type="semantic",
+        chroma_id=f"sem_{hash(subject + text) & 0xFFFF:04x}",
         scene_id=5,
         turn_id_first=None,
         turn_id_last=None,
@@ -117,6 +118,10 @@ def test_build_messages_renders_existing_fact_candidates() -> None:
     assert "Kai Rho" in user
     assert "Maya runs the clinic." in user
     assert "Kai owes a favor." in user
+    # M6-v2: handles are real chroma_ids so the LLM can quote them back
+    # verbatim in `supersedes_ids`.
+    for c in cands:
+        assert f"[id={c.chroma_id}]" in user
 
 
 def test_build_messages_handles_empty_candidates() -> None:
