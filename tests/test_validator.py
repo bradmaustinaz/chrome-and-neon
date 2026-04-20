@@ -9,9 +9,12 @@ from chrome_and_neon.agents.validator import (
     Fail,
     Pass,
     RejectionCategory,
+    ValidatorAgent,
+    ValidatorProtocolError,
     ValidatorRequest,
     ValidatorResponse,
 )
+from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 from chrome_and_neon.rag.query import Citation
 
 
@@ -77,3 +80,119 @@ def test_validator_request_fields() -> None:
         ],
     )
     assert req.rag_context[0].book == "Core"
+
+
+class _FakeChat:
+    def __init__(self, content: str) -> None:
+        self.content = content
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: dict[str, object] | None = None,
+    ) -> ChatResponse:
+        self.calls.append(
+            {
+                "model": model,
+                "temperature": temperature,
+                "response_format": response_format,
+                "messages": messages,
+            }
+        )
+        return ChatResponse(content=self.content, model=model)
+
+
+def _stub_request() -> ValidatorRequest:
+    return ValidatorRequest(
+        scene_description="A ripperdoc.",
+        player_input=None,
+        dm_narration="The doc nods.",
+        rag_context=[],
+    )
+
+
+def test_validator_agent_sets_response_format_to_json_object() -> None:
+    fake = _FakeChat(content='{"verdict":{"kind":"pass"}}')
+    agent = ValidatorAgent(chat_fn=fake, model="sonnet", temperature=0.0)
+    # build_messages is NotImplementedError until Task 8 — call parse_response directly.
+    response = ValidatorResponse.model_validate_json(fake.content)
+    assert isinstance(response.verdict, Pass)
+    # Verify the agent was configured with JSON response_format.
+    assert agent._response_format == {"type": "json_object"}
+
+
+def test_validator_parse_response_pass() -> None:
+    fake = _FakeChat(content='{"verdict":{"kind":"pass"}}')
+    agent = ValidatorAgent(chat_fn=fake, model="m")
+    result = agent.parse_response(fake.content, _stub_request())
+    assert isinstance(result.verdict, Pass)
+
+
+def test_validator_parse_response_fail_without_citation() -> None:
+    text = (
+        '{"verdict":{"kind":"fail",'
+        '"category":"meta_break",'
+        '"reason":"refused in-character",'
+        '"citation":null}}'
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    result = agent.parse_response(text, _stub_request())
+    assert isinstance(result.verdict, Fail)
+    assert result.verdict.category == RejectionCategory.META_BREAK
+    assert result.verdict.citation is None
+
+
+def test_validator_parse_response_fail_with_citation() -> None:
+    citation_payload = (
+        '{"text":"Armor halves damage.",'
+        '"book":"Core","page":197,"section":"SP",'
+        '"chunk_type":"rules","score":0.88}'
+    )
+    text = (
+        '{"verdict":{"kind":"fail",'
+        '"category":"rule_contradiction",'
+        '"reason":"armor does not halve damage",'
+        f'"citation":{citation_payload}' + "}}"
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    result = agent.parse_response(text, _stub_request())
+    assert isinstance(result.verdict, Fail)
+    assert result.verdict.citation is not None
+    assert result.verdict.citation.page == 197
+
+
+def test_validator_rule_contradiction_without_citation_is_protocol_error() -> None:
+    text = (
+        '{"verdict":{"kind":"fail",'
+        '"category":"rule_contradiction",'
+        '"reason":"contradicts a rule",'
+        '"citation":null}}'
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    with pytest.raises(ValidatorProtocolError):
+        agent.parse_response(text, _stub_request())
+
+
+def test_validator_malformed_json_is_protocol_error() -> None:
+    agent = ValidatorAgent(chat_fn=_FakeChat(content="not json at all"), model="m")
+    with pytest.raises(ValidatorProtocolError):
+        agent.parse_response("not json at all", _stub_request())
+
+
+def test_validator_missing_verdict_field_is_protocol_error() -> None:
+    agent = ValidatorAgent(chat_fn=_FakeChat(content='{"not_a_verdict": true}'), model="m")
+    with pytest.raises(ValidatorProtocolError):
+        agent.parse_response('{"not_a_verdict": true}', _stub_request())
+
+
+def test_validator_unknown_kind_discriminator_is_protocol_error() -> None:
+    """Bonus: unknown 'kind' value should fail cleanly, not silently fall through."""
+    text = '{"verdict":{"kind":"skip"}}'
+    agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
+    with pytest.raises(ValidatorProtocolError):
+        agent.parse_response(text, _stub_request())
