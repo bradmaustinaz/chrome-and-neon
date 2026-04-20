@@ -10,7 +10,7 @@ and never touch the network.
 
 from __future__ import annotations
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from openai import OpenAI
 from pydantic import BaseModel, Field
@@ -57,6 +57,7 @@ class ChatFn(Protocol):
         messages: list[ChatMessage],
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ChatResponse: ...
 
 
@@ -87,15 +88,19 @@ class OpenRouterClient(BaseModel):
         messages: list[ChatMessage],
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ChatResponse:
         """One chat completion turn. No retries (caller wraps)."""
-        resp = self._client().chat.completions.create(
-            model=model,
-            messages=[{"role": m.role, "content": m.content} for m in messages],  # type: ignore[misc]
-            temperature=temperature,
-            max_tokens=max_tokens,
-            extra_headers=self._extra_headers(),
-        )
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],  # type: ignore[misc]
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "extra_headers": self._extra_headers(),
+        }
+        if response_format is not None:
+            kwargs["response_format"] = response_format
+        resp = self._client().chat.completions.create(**kwargs)
         choice = resp.choices[0]
         usage = resp.usage
         return ChatResponse(

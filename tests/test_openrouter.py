@@ -139,3 +139,33 @@ def test_chat_handles_missing_content() -> None:
         result = client.chat(model="m", messages=[ChatMessage(role="user", content="x")])
         assert result.content == ""
         assert result.finish_reason == "tool_calls"
+
+
+def test_chat_passes_response_format_when_provided() -> None:
+    with patch("chrome_and_neon.openrouter.OpenAI") as MockOpenAI:
+        inner = MagicMock()
+        inner.chat.completions.create.return_value = _fake_completion("{}")
+        MockOpenAI.return_value = inner
+
+        client = OpenRouterClient(api_key="sk-test")
+        client.chat(
+            model="m",
+            messages=[ChatMessage(role="user", content="x")],
+            response_format={"type": "json_object"},
+        )
+
+        call = inner.chat.completions.create.call_args
+        assert call.kwargs["response_format"] == {"type": "json_object"}
+
+
+def test_chat_omits_response_format_when_none() -> None:
+    with patch("chrome_and_neon.openrouter.OpenAI") as MockOpenAI:
+        inner = MagicMock()
+        inner.chat.completions.create.return_value = _fake_completion("ok")
+        MockOpenAI.return_value = inner
+
+        client = OpenRouterClient(api_key="sk-test")
+        client.chat(model="m", messages=[ChatMessage(role="user", content="x")])
+
+        call = inner.chat.completions.create.call_args
+        assert "response_format" not in call.kwargs
