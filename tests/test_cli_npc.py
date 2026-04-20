@@ -52,6 +52,8 @@ def test_seed_npc_creates_row(data_env: Path) -> None:
             "Maya Luxembourg",
             "--role",
             "fixer",
+            "--pronouns",
+            "she/her",
             "--dossier",
             "Runs a shop out of The Afterlife.",
         ],
@@ -87,6 +89,8 @@ def test_seed_npc_dossier_file(data_env: Path, tmp_path: Path) -> None:
             "Maya",
             "--role",
             "fixer",
+            "--pronouns",
+            "she/her",
             "--dossier-file",
             str(dossier_path),
         ],
@@ -107,12 +111,20 @@ def test_seed_npc_rejects_duplicate_slug(data_env: Path) -> None:
     runner.invoke(app, ["new-campaign", "Neon Dreams"])
     first = runner.invoke(
         app,
-        ["seed-npc", "maya", "--name", "Maya", "--role", "fixer", "--dossier", "x"],
+        [
+            "seed-npc", "maya",
+            "--name", "Maya", "--role", "fixer",
+            "--pronouns", "she/her", "--dossier", "x",
+        ],
     )
     assert first.exit_code == 0
     second = runner.invoke(
         app,
-        ["seed-npc", "maya", "--name", "Other Maya", "--role", "tech", "--dossier", "y"],
+        [
+            "seed-npc", "maya",
+            "--name", "Other Maya", "--role", "tech",
+            "--pronouns", "she/her", "--dossier", "y",
+        ],
     )
     assert second.exit_code != 0
 
@@ -121,7 +133,11 @@ def test_seed_npc_rejects_invalid_slug(data_env: Path) -> None:
     runner.invoke(app, ["new-campaign", "Neon Dreams"])
     result = runner.invoke(
         app,
-        ["seed-npc", "Maya", "--name", "Maya", "--role", "fixer", "--dossier", "x"],
+        [
+            "seed-npc", "Maya",
+            "--name", "Maya", "--role", "fixer",
+            "--pronouns", "she/her", "--dossier", "x",
+        ],
     )
     assert result.exit_code != 0
 
@@ -137,6 +153,8 @@ def test_seed_npc_accepts_model_and_temperature_overrides(data_env: Path) -> Non
             "Rex",
             "--role",
             "solo",
+            "--pronouns",
+            "he/him",
             "--dossier",
             "x",
             "--model",
@@ -171,8 +189,22 @@ def test_list_npcs_prints_empty_message_when_none(data_env: Path) -> None:
 
 def test_list_npcs_prints_seeded(data_env: Path) -> None:
     runner.invoke(app, ["new-campaign", "Neon Dreams"])
-    runner.invoke(app, ["seed-npc", "maya", "--name", "Maya", "--role", "fixer", "--dossier", "x"])
-    runner.invoke(app, ["seed-npc", "rex", "--name", "Rex", "--role", "solo", "--dossier", "x"])
+    runner.invoke(
+        app,
+        [
+            "seed-npc", "maya",
+            "--name", "Maya", "--role", "fixer",
+            "--pronouns", "she/her", "--dossier", "x",
+        ],
+    )
+    runner.invoke(
+        app,
+        [
+            "seed-npc", "rex",
+            "--name", "Rex", "--role", "solo",
+            "--pronouns", "he/him", "--dossier", "x",
+        ],
+    )
     result = runner.invoke(app, ["list-npcs"])
     assert result.exit_code == 0
     assert "maya" in result.output
@@ -264,6 +296,8 @@ def test_narrate_with_delegation_prints_dm_then_npc_line(data_env: Path) -> None
             "Maya Luxembourg",
             "--role",
             "fixer",
+            "--pronouns",
+            "she/her",
             "--dossier",
             "Runs a shop out of The Afterlife.",
         ],

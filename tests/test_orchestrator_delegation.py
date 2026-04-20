@@ -144,7 +144,7 @@ def test_no_factory_no_delegations_records_only_dm_turn(tmp_path: Path) -> None:
 def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> None:
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+        create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
         dm_chat = _ScriptedChat([_dm_json("Quiet.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
@@ -182,7 +182,7 @@ def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> N
 def test_one_delegation_spawns_one_npc_turn_in_ordinal_order(tmp_path: Path) -> None:
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+        create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
 
         dm_chat = _ScriptedChat(
             [
@@ -233,8 +233,8 @@ def test_one_delegation_spawns_one_npc_turn_in_ordinal_order(tmp_path: Path) -> 
 def test_two_delegations_spawn_two_npc_turns(tmp_path: Path) -> None:
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
-        create_npc(engine, slug="rex", name="Rex", role="solo", dossier_text="x")
+        create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
+        create_npc(engine, slug="rex", name="Rex", role="solo", pronouns="he/him", dossier_text="x")
 
         dm_chat = _ScriptedChat(
             [
@@ -350,7 +350,7 @@ def test_summarizer_only_runs_after_last_npc_turn(
 
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+        create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
 
         dm_chat = _ScriptedChat(
             [

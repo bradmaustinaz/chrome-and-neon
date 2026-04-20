@@ -159,6 +159,7 @@ class NPC(SQLModel, table=True):
     slug: str = Field(unique=True, index=True, max_length=100)
     name: str = Field(max_length=200)
     role: str = Field(max_length=100)
+    pronouns: str = Field(max_length=40)
     dossier_text: str
     model_override: str | None = Field(default=None, max_length=200)
     temperature_override: float | None = Field(default=None)

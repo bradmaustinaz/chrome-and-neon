@@ -296,6 +296,11 @@ def seed_npc_cmd(
     slug: str = typer.Argument(..., help="Unique slug for the NPC (^[a-z0-9-]+$)."),
     name: str = typer.Option(..., "--name", help="Display name, e.g. 'Maya Luxembourg'."),
     role: str = typer.Option(..., "--role", help="CP RED role (fixer, solo, netrunner, ...)."),
+    pronouns: str = typer.Option(
+        ...,
+        "--pronouns",
+        help="Pronouns as the NPC uses them ('she/her', 'they/them', etc.). Required.",
+    ),
     dossier: str | None = typer.Option(
         None,
         "--dossier",
@@ -357,6 +362,7 @@ def seed_npc_cmd(
             slug=slug,
             name=name,
             role=role,
+            pronouns=pronouns,
             dossier_text=dossier_text,
             model_override=model,
             temperature_override=temperature,

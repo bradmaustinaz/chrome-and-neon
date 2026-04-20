@@ -93,6 +93,7 @@ def _mk_env(tmp_path: Path) -> tuple[Engine, CampaignMemoryStore, StubEmbedder, 
         slug="maya",
         name="Maya Luxembourg",
         role="fixer",
+        pronouns="she/her",
         dossier_text="Runs a shop out of The Afterlife.",
     )
     return engine, store, embedder, session_id, scene_id

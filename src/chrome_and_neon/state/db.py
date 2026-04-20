@@ -87,6 +87,25 @@ def init_db(engine: Engine) -> None:
         if "speaker_npc_slug" not in turn_columns:
             conn.execute(text("ALTER TABLE turn ADD COLUMN speaker_npc_slug VARCHAR(100)"))
 
+        # M7.5: backfill `npc.pronouns` on DBs created before the
+        # dossier-canon-drift fix. create_all won't touch an existing `npc`
+        # table. VARCHAR(40) matches create_all's emission for
+        # `str = Field(max_length=40)`. The column is NOT NULL in the model,
+        # but ALTER TABLE can only add nullable columns on SQLite without a
+        # rewrite -- we add it nullable here and let create_npc enforce the
+        # value at write time (the model validation handles fresh inserts).
+        # Existing pre-M7.5 NPC rows, if any, will read back with pronouns=None;
+        # the application layer treats those as "unknown, needs backfill".
+        npc_table_exists = bool(
+            list(conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='npc'")))
+        )
+        if npc_table_exists:
+            npc_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))
+            }
+            if "pronouns" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN pronouns VARCHAR(40)"))
+
 
 def _active_pointer_path(data_dir: Path) -> Path:
     return data_dir / "campaigns" / ".active"

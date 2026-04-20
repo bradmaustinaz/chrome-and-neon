@@ -306,3 +306,89 @@ class TestInitDbM7Migrations:
         legacy.dispose()
 
         assert fresh_type == migrated_type
+
+
+class TestInitDbM7_5Migrations:
+    """init_db must add NPC.pronouns on pre-M7.5 DBs that already had an npc table.
+
+    Critical case: a campaign DB from the first weeks of M7 play has an npc
+    table but no pronouns column. create_all leaves existing tables alone,
+    so init_db has to backfill.
+    """
+
+    def _npc_columns(self, engine: Engine) -> set[str]:
+        with engine.connect() as conn:
+            return {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+
+    @staticmethod
+    def _column_type(engine: Engine, table: str, column: str) -> str:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+        for _cid, name, type_, _notnull, _dflt, _pk in rows:
+            if name == column:
+                return str(type_)
+        raise AssertionError(f"column {column!r} not found on table {table!r}")
+
+    def test_init_db_creates_npc_pronouns_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "pronouns" in self._npc_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_pronouns_to_existing_m7_npc_table(self, tmp_path: Path) -> None:
+        """Simulate an M7-era `npc` table without pronouns and confirm migration adds it."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE npc ("
+                    "id INTEGER PRIMARY KEY, "
+                    "slug VARCHAR(100) UNIQUE, "
+                    "name VARCHAR(200), "
+                    "role VARCHAR(100), "
+                    "dossier_text TEXT, "
+                    "model_override VARCHAR(200), "
+                    "temperature_override FLOAT, "
+                    "created_at DATETIME"
+                    ")"
+                )
+            )
+        assert "pronouns" not in self._npc_columns(engine)
+
+        init_db(engine)
+
+        assert "pronouns" in self._npc_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_npc_pronouns(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        # Second call must not try to re-add the column.
+        init_db(engine)
+        assert "pronouns" in self._npc_columns(engine)
+        engine.dispose()
+
+    def test_fresh_and_migrated_pronouns_have_same_column_type(
+        self, tmp_path: Path
+    ) -> None:
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "npc", "pronouns")
+        fresh.dispose()
+
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE npc ("
+                    "id INTEGER PRIMARY KEY, slug VARCHAR(100), name VARCHAR(200), "
+                    "role VARCHAR(100), dossier_text TEXT, "
+                    "model_override VARCHAR(200), temperature_override FLOAT, "
+                    "created_at DATETIME)"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "npc", "pronouns")
+        legacy.dispose()
+
+        assert fresh_type == migrated_type

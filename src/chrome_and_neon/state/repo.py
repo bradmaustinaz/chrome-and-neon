@@ -218,6 +218,7 @@ def create_npc(
     slug: str,
     name: str,
     role: str,
+    pronouns: str,
     dossier_text: str,
     model_override: str | None = None,
     temperature_override: float | None = None,
@@ -226,16 +227,25 @@ def create_npc(
     the DB — this is the only write path for NPC rows, so regex enforcement here
     covers every caller (CLI `seed-npc`, future scripts, tests).
 
+    `pronouns` is required (no default). Dossier prose is too ambiguous to
+    reliably infer pronouns from; making it a structured field at seed time
+    closes that gap. Format: whatever the NPC actually uses ("she/her",
+    "they/them", "xe/xir", etc.) — the value is written into the NPC system
+    prompt verbatim and becomes campaign canon.
+
     Raises `ValueError` on bad slug; re-raises SQLAlchemy's `IntegrityError` on
     duplicate slug (unique constraint).
     """
     if not NPC_SLUG_RE.fullmatch(slug):
         raise ValueError(f"create_npc: slug must match {NPC_SLUG_RE.pattern!r}; got {slug!r}")
+    if not pronouns or not pronouns.strip():
+        raise ValueError("create_npc: pronouns must be a non-empty string")
     with SASession(engine) as db:
         npc = NPC(
             slug=slug,
             name=name,
             role=role,
+            pronouns=pronouns,
             dossier_text=dossier_text,
             model_override=model_override,
             temperature_override=temperature_override,

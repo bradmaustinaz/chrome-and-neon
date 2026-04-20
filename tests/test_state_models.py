@@ -98,11 +98,42 @@ class TestNPC:
             "slug",
             "name",
             "role",
+            "pronouns",
             "dossier_text",
             "model_override",
             "temperature_override",
             "created_at",
         }
+
+    def test_pronouns_required(self) -> None:
+        """Pronouns are a structured field, not inferred from dossier prose.
+
+        SQLModel `table=True` classes skip Pydantic's __init__ validation, so
+        we test the schema via model_validate which does run validators. At
+        the application layer, repo.create_npc re-checks pronouns with an
+        explicit non-empty assertion."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            NPC.model_validate(
+                {
+                    "slug": "kai",
+                    "name": "Kai",
+                    "role": "netrunner",
+                    "dossier_text": "x",
+                    # pronouns omitted -- must fail
+                }
+            )
+
+    def test_pronouns_stored(self) -> None:
+        npc = NPC(
+            slug="kai",
+            name="Kai",
+            role="netrunner",
+            pronouns="they/them",
+            dossier_text="x",
+        )
+        assert npc.pronouns == "they/them"
 
     def test_slug_indexed_and_unique(self) -> None:
         col = NPC.__table__.columns["slug"]
@@ -114,11 +145,13 @@ class TestNPC:
             slug="maya",
             name="Maya Luxembourg",
             role="fixer",
+            pronouns="she/her",
             dossier_text="Runs a shop out of The Afterlife.",
         )
         assert npc.slug == "maya"
         assert npc.name == "Maya Luxembourg"
         assert npc.role == "fixer"
+        assert npc.pronouns == "she/her"
         assert npc.model_override is None
         assert npc.temperature_override is None
         assert isinstance(npc.created_at, datetime)
@@ -133,6 +166,7 @@ class TestNPC:
             slug="rex-42",
             name="Rex 42",
             role="solo",
+            pronouns="he/him",
             dossier_text="An old solo.",
         )
         assert npc.slug == "rex-42"
@@ -142,6 +176,7 @@ class TestNPC:
             slug="rex",
             name="Rex Chen",
             role="solo",
+            pronouns="he/him",
             dossier_text="x",
             model_override="anthropic/claude-opus-4-7",
             temperature_override=0.5,
