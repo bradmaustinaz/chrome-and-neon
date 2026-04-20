@@ -161,5 +161,3 @@ def maybe_summarize_scene(
     mark_turns_summarized(engine, turn_ids=turn_ids)
 
     return report
-
-

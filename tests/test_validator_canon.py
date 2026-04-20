@@ -15,11 +15,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-
-def _dm_json(narration: str) -> str:
-    """DM JSON envelope helper (M7 D7)."""
-    return json.dumps({"narration": narration, "delegated_lines": []})
-
 from sqlmodel import Session as SASession
 from sqlmodel import select
 
@@ -32,6 +27,11 @@ from chrome_and_neon.rag.query import Citation
 from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import ValidationAttempt
 from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_scene
+
+
+def _dm_json(narration: str) -> str:
+    """DM JSON envelope helper (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": []})
 
 
 class _ScriptedChat:

@@ -31,12 +31,8 @@ from chrome_and_neon.state.repo import (
 SLUG = "neon-dreams"
 
 
-def _dm_json(
-    narration: str, delegated_lines: list[dict[str, str]] | None = None
-) -> str:
-    return json.dumps(
-        {"narration": narration, "delegated_lines": delegated_lines or []}
-    )
+def _dm_json(narration: str, delegated_lines: list[dict[str, str]] | None = None) -> str:
+    return json.dumps({"narration": narration, "delegated_lines": delegated_lines or []})
 
 
 def _npc_json(dialog: str, self_observation: str | None = None) -> str:
@@ -115,7 +111,7 @@ def _factory_from_scripts(scripts: dict[str, list[str]]):
 
 def test_no_factory_no_delegations_records_only_dm_turn(tmp_path: Path) -> None:
     """Pre-M7 call pattern (no npc_agent_factory) works exactly as before."""
-    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    engine, _store, _embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
         dm_chat = _ScriptedChat([_dm_json("The alley is quiet.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
@@ -148,9 +144,7 @@ def test_no_factory_no_delegations_records_only_dm_turn(tmp_path: Path) -> None:
 def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> None:
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(
-            engine, slug="maya", name="Maya", role="fixer", dossier_text="x"
-        )
+        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
         dm_chat = _ScriptedChat([_dm_json("Quiet.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
@@ -188,29 +182,21 @@ def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> N
 def test_one_delegation_spawns_one_npc_turn_in_ordinal_order(tmp_path: Path) -> None:
     engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
     try:
-        create_npc(
-            engine, slug="maya", name="Maya", role="fixer", dossier_text="x"
-        )
+        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
 
         dm_chat = _ScriptedChat(
             [
                 _dm_json(
                     "You step into the rain.",
-                    delegated_lines=[
-                        {"npc_slug": "maya", "context": "Maya greets warily."}
-                    ],
+                    delegated_lines=[{"npc_slug": "maya", "context": "Maya greets warily."}],
                 )
             ]
         )
         # Validator: first call validates DM narration, second call validates NPC.
-        val_chat = _ScriptedChat(
-            ['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}']
-        )
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
-        factory = _factory_from_scripts(
-            {"maya": [_npc_json('"Took you long enough."')]}
-        )
+        factory = _factory_from_scripts({"maya": [_npc_json('"Took you long enough."')]})
 
         result = run_dm_turn(
             request=DMRequest(scene_description="Scene."),
@@ -314,9 +300,7 @@ def test_unseeded_slug_triggers_dm_retry(tmp_path: Path) -> None:
             [
                 _dm_json(
                     "Opening.",
-                    delegated_lines=[
-                        {"npc_slug": "ghost", "context": "Ghost speaks."}
-                    ],
+                    delegated_lines=[{"npc_slug": "ghost", "context": "Ghost speaks."}],
                 ),
                 _dm_json("Scene settles."),  # retry with no delegation
             ]
@@ -372,15 +356,11 @@ def test_summarizer_only_runs_after_last_npc_turn(
             [
                 _dm_json(
                     "Quiet.",
-                    delegated_lines=[
-                        {"npc_slug": "maya", "context": "Maya greets."}
-                    ],
+                    delegated_lines=[{"npc_slug": "maya", "context": "Maya greets."}],
                 )
             ]
         )
-        val_chat = _ScriptedChat(
-            ['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}']
-        )
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
         factory = _factory_from_scripts({"maya": [_npc_json('"Hi."')]})

@@ -7,7 +7,6 @@ import json
 import pytest
 
 from chrome_and_neon.agents.npc import (
-    NPC_SYSTEM_PROMPT_TEMPLATE,
     NPCAgent,
     NPCProtocolError,
     NPCRequest,

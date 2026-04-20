@@ -110,8 +110,9 @@ class DMTurnResult(BaseModel):
     turn_id: int
     attempts: int  # 1 = pass-first-try; N = pass-after-(N-1)-retries
     # M7 G13: NPC turns spawned by DelegatedLine fan-out, in DM-emitted order.
-    # Empty list = DM did not delegate (pre-M7 behavior).
-    npc_turns: list["NpcTurnResult"] = Field(default_factory=list)
+    # Empty list = DM did not delegate (pre-M7 behavior). Forward reference
+    # resolved in orchestrator/__init__.py via model_rebuild().
+    npc_turns: list[NpcTurnResult] = Field(default_factory=list)
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -245,8 +246,7 @@ def run_dm_turn(
             request = request.model_copy(
                 update={
                     "seeded_npcs": [
-                        NpcSummary(slug=n.slug, name=n.name, role=n.role)
-                        for n in seeded_npc_rows
+                        NpcSummary(slug=n.slug, name=n.name, role=n.role) for n in seeded_npc_rows
                     ]
                 }
             )
@@ -388,9 +388,7 @@ def run_dm_turn(
                     npc = get_npc_by_slug(engine, line.npc_slug)
                     # Unseeded slugs were caught in the pre-check above --
                     # if we reach here, the row must exist.
-                    assert npc is not None, (
-                        f"post-pass: NPC row missing for slug {line.npc_slug!r}"
-                    )
+                    assert npc is not None, f"post-pass: NPC row missing for slug {line.npc_slug!r}"
                     npc_agent = npc_agent_factory(npc)
                     npc_result = run_npc_turn(
                         npc=npc,

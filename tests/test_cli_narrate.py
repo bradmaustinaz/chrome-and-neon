@@ -6,11 +6,6 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-
-def _dm_json(narration: str) -> str:
-    """DM JSON envelope helper (M7 D7)."""
-    return json.dumps({"narration": narration, "delegated_lines": []})
-
 import pytest
 from sqlmodel import Session as SASession
 from sqlmodel import select
@@ -20,6 +15,12 @@ from chrome_and_neon.cli import app
 from chrome_and_neon.openrouter import ChatResponse, OpenRouterClient
 from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import Turn, ValidationAttempt
+
+
+def _dm_json(narration: str) -> str:
+    """DM JSON envelope helper (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": []})
+
 
 runner = CliRunner()
 

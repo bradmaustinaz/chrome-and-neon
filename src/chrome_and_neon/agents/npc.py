@@ -26,11 +26,11 @@ from chrome_and_neon.rag.query import Citation
 from chrome_and_neon.state.models import NPC
 
 __all__ = [
+    "NPC_SYSTEM_PROMPT_TEMPLATE",
     "NPCAgent",
     "NPCProtocolError",
     "NPCRequest",
     "NPCResponse",
-    "NPC_SYSTEM_PROMPT_TEMPLATE",
     "build_npc_agent",
 ]
 
@@ -161,10 +161,10 @@ class NPCAgent(Agent[NPCRequest, NPCResponse]):
         user_parts.append(f"DELEGATION CONTEXT:\n{request.delegation_context.strip()}")
 
         if request.memory_context:
-            mem_lines = [
-                f"{i}. {c.text}" for i, c in enumerate(request.memory_context, start=1)
-            ]
-            user_parts.append("YOUR MEMORY (prior observations you have made):\n" + "\n".join(mem_lines))
+            mem_lines = [f"{i}. {c.text}" for i, c in enumerate(request.memory_context, start=1)]
+            user_parts.append(
+                "YOUR MEMORY (prior observations you have made):\n" + "\n".join(mem_lines)
+            )
 
         if request.canon_context:
             canon_lines = [

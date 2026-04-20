@@ -230,9 +230,7 @@ def create_npc(
     duplicate slug (unique constraint).
     """
     if not NPC_SLUG_RE.fullmatch(slug):
-        raise ValueError(
-            f"create_npc: slug must match {NPC_SLUG_RE.pattern!r}; got {slug!r}"
-        )
+        raise ValueError(f"create_npc: slug must match {NPC_SLUG_RE.pattern!r}; got {slug!r}")
     with SASession(engine) as db:
         npc = NPC(
             slug=slug,
@@ -264,9 +262,7 @@ def list_npcs(engine: Engine) -> list[NPC]:
     `list-npcs`. Empty list on a fresh campaign.
     """
     with SASession(engine) as db:
-        return list(
-            db.scalars(select(NPC).order_by(NPC.slug))  # type: ignore[arg-type]
-        )
+        return list(db.scalars(select(NPC).order_by(NPC.slug)))
 
 
 def record_validation_attempt(

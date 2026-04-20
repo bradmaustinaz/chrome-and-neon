@@ -123,7 +123,7 @@ def test_happy_path_records_turn_with_speaker_and_returns_result(tmp_path: Path)
         npc = get_npc_by_slug(engine, "maya")
         assert npc is not None
 
-        npc_agent, npc_chat = _npc_agent(
+        npc_agent, _npc_chat = _npc_agent(
             [_npc_json('"Took you long enough."', stage_direction="leans back")]
         )
         validator, _val_chat = _validator(['{"verdict":{"kind":"pass"}}'])
@@ -197,9 +197,7 @@ def test_happy_path_writes_self_observation_when_present(tmp_path: Path) -> None
 
         # One character MemoryRecord written with npc_id=maya, kind=about_pc.
         with SASession(engine) as db:
-            records = list(
-                db.scalars(select(MemoryRecord).where(MemoryRecord.npc_id == "maya"))
-            )
+            records = list(db.scalars(select(MemoryRecord).where(MemoryRecord.npc_id == "maya")))
         assert len(records) == 1
         assert records[0].observation_kind == "about_pc"
         assert records[0].text == "The PC came alone this time."

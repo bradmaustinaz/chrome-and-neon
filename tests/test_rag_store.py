@@ -100,9 +100,7 @@ class TestGetBookFileHash:
         store = RulebookStore.open(tmp_path)
         assert store.get_book_file_hash("Nowhere") is None
 
-    def test_returns_none_when_chunks_lack_file_hash_metadata(
-        self, tmp_path: Path
-    ) -> None:
+    def test_returns_none_when_chunks_lack_file_hash_metadata(self, tmp_path: Path) -> None:
         """Legacy chunks ingested before file_hash existed must not error."""
         store = RulebookStore.open(tmp_path)
         embedder = StubEmbedder(dim=16)

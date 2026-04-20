@@ -8,13 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-
-def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
-    """DM JSON envelope helper for scripted chat fakes (M7 D7)."""
-    return json.dumps(
-        {"narration": narration, "delegated_lines": delegated_lines or []}
-    )
 from sqlalchemy import Engine
 from sqlmodel import Session as SASession
 from sqlmodel import select
@@ -36,6 +29,12 @@ from chrome_and_neon.rag.query import Citation
 from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import Turn, ValidationAttempt
 from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_scene
+
+
+def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
+    """DM JSON envelope helper for scripted chat fakes (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": delegated_lines or []})
+
 
 # NOTE: `from chrome_and_neon.orchestrator import run_dm_turn as mod` returns
 # the function (not the module), because `orchestrator/__init__.py` re-exports
@@ -157,9 +156,7 @@ def _fail_json(category: str, reason: str, citation: Citation | None = None) -> 
 def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(
-            [_dm_json("You hit for 7."), _dm_json("The goon grunts.")]
-        )
+        dm_chat = _ScriptedChat([_dm_json("You hit for 7."), _dm_json("The goon grunts.")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "You asserted a hit without a roll."),
@@ -243,9 +240,7 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(
-            [_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")]
-        )
+        dm_chat = _ScriptedChat([_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")])
         val_chat = _ScriptedChat([_fail_json("meta_break", f"r{i}") for i in range(4)])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -286,9 +281,7 @@ def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> N
 def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(
-            [_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")]
-        )
+        dm_chat = _ScriptedChat([_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("meta_break", "r1"),

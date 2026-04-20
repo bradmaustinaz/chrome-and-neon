@@ -63,9 +63,7 @@ def _seed_three_kinds(tmp_path: Path):
 def test_query_without_kind_returns_all(tmp_path: Path) -> None:
     engine, store, embedder = _seed_three_kinds(tmp_path)
     try:
-        results = character.query(
-            "the PC", "maya", top_k=10, embedder=embedder, store=store
-        )
+        results = character.query("the PC", "maya", top_k=10, embedder=embedder, store=store)
         assert len(results) == 3
     finally:
         engine.dispose()

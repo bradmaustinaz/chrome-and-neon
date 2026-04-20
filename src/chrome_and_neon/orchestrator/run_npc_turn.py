@@ -19,7 +19,6 @@ MALFORMED-on-AgentError handling.
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
 
 from pydantic import BaseModel
 from sqlalchemy import Engine
@@ -117,9 +116,7 @@ def run_npc_turn(
 
     # RAG: persona grounding from npc_dossier + lore chunks. Use the
     # delegation context (what the NPC should address) as the seed.
-    rag_ctx = rag_query(
-        delegation_context, chunk_types=["npc_dossier", "lore"], top_k=memory_top_k
-    )
+    rag_ctx = rag_query(delegation_context, chunk_types=["npc_dossier", "lore"], top_k=memory_top_k)
 
     # Validator canon for NPC mode = DM's semantic canon + NPC's own
     # observations. Contradicting either is a canon_contradiction.

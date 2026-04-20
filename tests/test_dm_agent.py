@@ -38,9 +38,7 @@ class _FakeChat:
 
 def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
     """Build the JSON envelope a real DM would emit."""
-    return json.dumps(
-        {"narration": narration, "delegated_lines": delegated_lines or []}
-    )
+    return json.dumps({"narration": narration, "delegated_lines": delegated_lines or []})
 
 
 def test_dm_build_messages_uses_system_prompt() -> None:
@@ -122,9 +120,7 @@ def test_dm_rejects_json_missing_narration() -> None:
 
 
 def test_dm_rejects_json_with_empty_narration() -> None:
-    agent = DMAgent(
-        chat_fn=_FakeChat('{"narration": "", "delegated_lines": []}'), model="m"
-    )
+    agent = DMAgent(chat_fn=_FakeChat('{"narration": "", "delegated_lines": []}'), model="m")
     with pytest.raises(DMProtocolError):
         agent.invoke(DMRequest(scene_description="x"))
 
@@ -133,9 +129,7 @@ def test_dm_rejects_delegated_line_with_bad_slug() -> None:
     payload = json.dumps(
         {
             "narration": "x",
-            "delegated_lines": [
-                {"npc_slug": "Maya", "context": "uppercase slug not allowed"}
-            ],
+            "delegated_lines": [{"npc_slug": "Maya", "context": "uppercase slug not allowed"}],
         }
     )
     agent = DMAgent(chat_fn=_FakeChat(payload), model="m")

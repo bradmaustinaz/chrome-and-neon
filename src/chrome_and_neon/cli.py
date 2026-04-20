@@ -291,6 +291,120 @@ def new_campaign(
     typer.echo(f"Created campaign {info.slug!r} ({info.name}). Active.")
 
 
+@app.command("seed-npc")
+def seed_npc_cmd(
+    slug: str = typer.Argument(..., help="Unique slug for the NPC (^[a-z0-9-]+$)."),
+    name: str = typer.Option(..., "--name", help="Display name, e.g. 'Maya Luxembourg'."),
+    role: str = typer.Option(..., "--role", help="CP RED role (fixer, solo, netrunner, ...)."),
+    dossier: str | None = typer.Option(
+        None,
+        "--dossier",
+        help="Dossier prose inline (alternative to --dossier-file).",
+    ),
+    dossier_file: Path | None = typer.Option(
+        None,
+        "--dossier-file",
+        help="Path to a text file whose contents become the dossier.",
+    ),
+    model: str | None = typer.Option(
+        None, "--model", help="Override [roles.npc].model for this NPC."
+    ),
+    temperature: float | None = typer.Option(
+        None,
+        "--temperature",
+        help="Override [roles.npc].temperature for this NPC.",
+    ),
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Create a named NPC the DM can delegate dialog to."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import open_engine
+    from chrome_and_neon.state.repo import create_npc
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    if dossier is None and dossier_file is None:
+        typer.secho(
+            "Provide --dossier 'prose...' or --dossier-file PATH.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+    if dossier is not None and dossier_file is not None:
+        typer.secho(
+            "Pass either --dossier or --dossier-file, not both.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    dossier_text = (
+        dossier_file.read_text(encoding="utf-8") if dossier_file is not None else (dossier or "")
+    )
+
+    data_dir = settings.env.chrome_neon_data_dir
+    campaign_slug = _resolve_campaign_slug(settings, campaign)
+    engine = open_engine(data_dir, campaign_slug)
+    try:
+        create_npc(
+            engine,
+            slug=slug,
+            name=name,
+            role=role,
+            dossier_text=dossier_text,
+            model_override=model,
+            temperature_override=temperature,
+        )
+    except ValueError as exc:  # bad slug regex
+        typer.secho(f"Invalid NPC: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+    except Exception as exc:  # IntegrityError (duplicate slug) etc.
+        typer.secho(f"Failed to create NPC {slug!r}: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+    finally:
+        engine.dispose()
+
+    typer.echo(f"Created NPC {slug!r} ({name}, {role}).")
+
+
+@app.command("list-npcs")
+def list_npcs_cmd(
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """List the NPCs seeded in this campaign, ordered by slug."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import open_engine
+    from chrome_and_neon.state.repo import list_npcs
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    campaign_slug = _resolve_campaign_slug(settings, campaign)
+    engine = open_engine(data_dir, campaign_slug)
+    try:
+        npcs = list_npcs(engine)
+    finally:
+        engine.dispose()
+
+    if not npcs:
+        typer.echo("No NPCs seeded yet. Use `seed-npc <slug> --name ... --role ...`.")
+        return
+    for npc in npcs:
+        typer.echo(f"  {npc.slug:<20} {npc.name:<30} {npc.role}")
+
+
 @app.command("list-campaigns")
 def list_campaigns_cmd() -> None:
     """List all campaigns in the data dir. `*` marks the active one."""
@@ -328,6 +442,7 @@ def narrate(
 ) -> None:
     """Run one DM narration turn through the validator + retry loop, persist on pass."""
     from chrome_and_neon.agents.dm import DMAgent, DMRequest
+    from chrome_and_neon.agents.npc import build_npc_agent
     from chrome_and_neon.agents.summarizer import SummarizerProtocolError
     from chrome_and_neon.agents.validator import ValidatorAgent, ValidatorProtocolError
     from chrome_and_neon.config import Settings
@@ -342,7 +457,8 @@ def narrate(
     from chrome_and_neon.rag.query import Citation
     from chrome_and_neon.rag.query import query as rag_query_impl
     from chrome_and_neon.rag.store import RulebookStore
-    from chrome_and_neon.state.repo import ensure_open_session_and_scene
+    from chrome_and_neon.state.models import NPC
+    from chrome_and_neon.state.repo import ensure_open_session_and_scene, get_npc_by_slug
 
     try:
         settings = Settings.load()
@@ -415,6 +531,15 @@ def narrate(
 
     memory_fn = globals()["_memory_query_fn"]
 
+    # M7 H16: per-NPC agent factory closure. The NPCAgent is built fresh
+    # per delegation (after the DM has named the slug) so per-NPC model /
+    # temperature overrides resolve correctly against [roles.npc].
+    npc_cfg = settings.models.npc
+    npc_chat = with_transient_retries(client.chat)
+
+    def _npc_agent_factory(npc: NPC):
+        return build_npc_agent(npc=npc, chat_fn=npc_chat, role_defaults=npc_cfg)
+
     try:
         session_id, scene_id = ensure_open_session_and_scene(engine)
         try:
@@ -434,6 +559,7 @@ def narrate(
                 embedder=embedder,
                 summarize_threshold=settings.campaign.memory.summarize_scene_after_tokens,
                 memory_top_k=settings.campaign.rag.top_k,
+                npc_agent_factory=_npc_agent_factory,
             )
         except ValidatorExhaustedError as exc:
             cite = ""
@@ -464,10 +590,24 @@ def narrate(
                 err=True,
             )
             sys.exit(1)
+        # M7 H16: resolve NPC display names BEFORE disposing the engine.
+        # Empty dict when no delegations happened.
+        npc_display_names: dict[str, str] = {}
+        for npc_turn in result.npc_turns:
+            row = get_npc_by_slug(engine, npc_turn.speaker_npc_slug)
+            if row is not None:
+                npc_display_names[npc_turn.speaker_npc_slug] = row.name
     finally:
         engine.dispose()
 
     typer.echo(result.narration)
+    # Render each NPC-delegated line in the order the DM emitted. Name prefix
+    # (not slug) to match how a human GM would read a line aloud.
+    for npc_turn in result.npc_turns:
+        display = npc_display_names.get(npc_turn.speaker_npc_slug, npc_turn.speaker_npc_slug)
+        typer.echo(f"{display}: {npc_turn.dialog}")
+        if npc_turn.stage_direction:
+            typer.echo(f"({npc_turn.stage_direction})")
 
 
 @app.command("end-scene")

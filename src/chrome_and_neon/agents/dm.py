@@ -21,13 +21,13 @@ from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
 
 __all__ = [
+    "SYSTEM_PROMPT",
     "DMAgent",
     "DMProtocolError",
     "DMRequest",
     "DMResponse",
     "DelegatedLine",
     "NpcSummary",
-    "SYSTEM_PROMPT",
 ]
 
 
@@ -173,12 +173,9 @@ class DMAgent(Agent[DMRequest, DMResponse]):
             ]
             user_parts.append("ESTABLISHED CANON:\n" + "\n".join(canon_lines))
         if request.seeded_npcs:
-            npc_lines = [
-                f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs
-            ]
+            npc_lines = [f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs]
             user_parts.append(
-                "AVAILABLE NAMED NPCs (addressable via delegated_lines):\n"
-                + "\n".join(npc_lines)
+                "AVAILABLE NAMED NPCs (addressable via delegated_lines):\n" + "\n".join(npc_lines)
             )
         if request.player_input:
             user_parts.append(f"Player action / dialogue:\n{request.player_input.strip()}")
@@ -195,8 +192,6 @@ class DMAgent(Agent[DMRequest, DMResponse]):
         try:
             return DMResponse.model_validate_json(stripped)
         except ValidationError as exc:
-            raise DMProtocolError(
-                f"DM returned JSON that did not match DMResponse: {exc}"
-            ) from exc
+            raise DMProtocolError(f"DM returned JSON that did not match DMResponse: {exc}") from exc
         except ValueError as exc:
             raise DMProtocolError(f"DM returned non-JSON content: {exc}") from exc

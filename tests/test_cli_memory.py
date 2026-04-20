@@ -121,9 +121,7 @@ def _simple_chat_script(
     def _fake(**kwargs: object) -> ChatResponse:
         model = str(kwargs["model"])
         messages: list[ChatMessage] = kwargs.get("messages", [])  # type: ignore[assignment]
-        system_content = next(
-            (m.content for m in messages if m.role == "system"), ""
-        )
+        system_content = next((m.content for m in messages if m.role == "system"), "")
         if "Game Master" in system_content:
             call_state["dm_calls"] += 1
             return _chat_response(dm_envelope, model=model, tokens=dm_tokens)
