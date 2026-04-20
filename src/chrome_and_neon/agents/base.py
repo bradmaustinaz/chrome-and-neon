@@ -60,6 +60,12 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
 
     @property
     def chat_fn(self) -> ChatFn:
+        """The injected ChatFn.
+
+        Exposed so the orchestrator can call the chat_fn directly in multi-turn
+        retry loops — specifically to retain the raw completion text when
+        `parse_response` raises `AgentError` (needed for MALFORMED synthesis).
+        """
         return self._chat_fn
 
     @property
@@ -85,6 +91,8 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
         """Call chat_fn with caller-provided messages and parse the result.
 
         Used by the orchestrator when running multi-turn retry histories.
+        Bypasses `build_messages()` entirely — the caller owns the full message
+        list and is responsible for its contents.
         """
         response = self._chat_fn(
             model=self._model,
