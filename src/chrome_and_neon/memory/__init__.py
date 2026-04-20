@@ -29,6 +29,12 @@ from chrome_and_neon.memory.types import (
     ObservationKind,
     SemanticMetadata,
 )
+from chrome_and_neon.memory.writer import (
+    NpcObservationInput,
+    SemanticFactInput,
+    WriteReport,
+    apply_summarizer_response,
+)
 
 __all__ = [
     "BaseMemoryMetadata",
@@ -38,8 +44,12 @@ __all__ = [
     "MemoryCitation",
     "MemoryRecordType",
     "NpcMetadata",
+    "NpcObservationInput",
     "ObservationKind",
+    "SemanticFactInput",
     "SemanticMetadata",
+    "WriteReport",
+    "apply_summarizer_response",
     "character",
     "episodic",
     "make_memory_id",
