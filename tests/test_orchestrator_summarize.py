@@ -540,6 +540,110 @@ class TestSupersedesTranslation:
         finally:
             engine.dispose()
 
+    def test_summarizer_receives_seeded_npc_slugs(self, tmp_path: Path) -> None:
+        """maybe_summarize_scene must pass the campaign's seeded NPC list
+        into SummarizerRequest so the summarizer doesn't hallucinate slugs."""
+        from chrome_and_neon.state.repo import create_npc
+
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            create_npc(engine, slug="maya", name="Maya Luxembourg", role="fixer", dossier_text="x")
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="The alley is quiet.",
+                prompt_tokens=2500,
+                completion_tokens=2500,
+            )
+
+            chat = _ScriptedChat([_happy_summary_json(episodic="x", semantic_facts=[])])
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="A rainy alley.",
+                threshold=4000,
+            )
+
+            user_msg = chat.messages_seen[0][1].content
+            assert "SEEDED NPCs" in user_msg
+            assert "maya" in user_msg
+            assert "Maya Luxembourg" in user_msg
+        finally:
+            engine.dispose()
+
+    def test_unseeded_npc_observations_are_dropped(self, tmp_path: Path) -> None:
+        """Hallucinated npc_ids from the summarizer must be dropped, same
+        pattern as hallucinated supersedes_ids."""
+        from chrome_and_neon.state.models import MemoryRecord
+        from chrome_and_neon.state.repo import create_npc
+
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="x",
+                prompt_tokens=2500,
+                completion_tokens=2500,
+            )
+
+            # Summarizer emits one observation for seeded slug (maya) and one
+            # for a hallucinated slug (maya-luxembourg). The second must be
+            # dropped before it reaches the writer.
+            chat = _ScriptedChat(
+                [
+                    _happy_summary_json(
+                        episodic="Met Maya.",
+                        semantic_facts=[],
+                        npc_observations=[
+                            {
+                                "npc_id": "maya",
+                                "observation_text": "PC was direct.",
+                                "observation_kind": "about_pc",
+                            },
+                            {
+                                "npc_id": "maya-luxembourg",
+                                "observation_text": "PC was nervous.",
+                                "observation_kind": "about_pc",
+                            },
+                        ],
+                    )
+                ]
+            )
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="x",
+                threshold=4000,
+            )
+
+            with SASession(engine) as db:
+                npc_recs = list(
+                    db.scalars(select(MemoryRecord).where(MemoryRecord.memory_type == "npc"))
+                )
+            # Only the seeded-slug observation should survive.
+            assert len(npc_recs) == 1
+            assert npc_recs[0].npc_id == "maya"
+        finally:
+            engine.dispose()
+
     def test_summarizer_sees_npc_speaker_attribution(self, tmp_path: Path) -> None:
         """F10: Turn.speaker_npc_slug flows into TurnRecord.speaker_npc_slug so
         the summarizer prompt labels NPC-voiced turns."""

@@ -173,6 +173,47 @@ def test_turn_record_default_speaker_is_none() -> None:
     assert t.speaker_npc_slug is None
 
 
+# --- M7 follow-up: seeded_npc_slugs in summarizer prompt -----------------
+
+
+def test_build_messages_renders_seeded_npcs_block() -> None:
+    """Summarizer must see the list of real NPC slugs so it doesn't
+    hallucinate slugs derived from display names (smoke test found
+    'maya-luxembourg' emitted for the seeded slug 'maya')."""
+    from chrome_and_neon.agents.dm import NpcSummary
+
+    req = _stub_request(turns=_stub_turns(1))
+    req = req.model_copy(
+        update={
+            "seeded_npcs": [
+                NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer"),
+                NpcSummary(slug="rex", name="Rex Chen", role="solo"),
+            ]
+        }
+    )
+    agent = SummarizerAgent(chat_fn=_fake_chat(""), model="m")
+    user = agent.build_messages(req)[1].content
+    assert "SEEDED NPCs" in user
+    assert "maya" in user
+    assert "Maya Luxembourg" in user
+    assert "rex" in user
+
+
+def test_build_messages_omits_seeded_npcs_block_when_empty() -> None:
+    req = _stub_request(turns=_stub_turns(1))
+    agent = SummarizerAgent(chat_fn=_fake_chat(""), model="m")
+    user = agent.build_messages(req)[1].content
+    assert "SEEDED NPCs" not in user
+
+
+def test_system_prompt_forbids_unseeded_npc_slugs() -> None:
+    from chrome_and_neon.agents.summarizer import SUMMARIZER_SYSTEM_PROMPT
+
+    # Must tell the LLM to use only slugs from the SEEDED NPCs section.
+    assert "SEEDED NPCs" in SUMMARIZER_SYSTEM_PROMPT
+    assert "npc_id" in SUMMARIZER_SYSTEM_PROMPT
+
+
 # --- parse_response ----------------------------------------------------
 
 

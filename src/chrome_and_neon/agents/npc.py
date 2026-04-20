@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, ValidationError
 
-from chrome_and_neon.agents.base import Agent, AgentError
+from chrome_and_neon.agents.base import Agent, AgentError, strip_json_fences
 from chrome_and_neon.config import RoleModel
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
@@ -188,7 +188,7 @@ class NPCAgent(Agent[NPCRequest, NPCResponse]):
         ]
 
     def parse_response(self, text: str, request: NPCRequest) -> NPCResponse:
-        stripped = text.strip()
+        stripped = strip_json_fences(text)
         if not stripped:
             raise NPCProtocolError("NPC returned an empty completion.")
         try:

@@ -217,6 +217,24 @@ def test_parse_response_rejects_non_json() -> None:
         agent.invoke(_base_req())
 
 
+def test_parse_response_strips_markdown_code_fences() -> None:
+    """Haiku via OpenRouter occasionally wraps JSON in ```json...``` fences
+    despite response_format=json_object. Parse must tolerate that."""
+    fenced = "```json\n" + _npc_json('"Hi choom."') + "\n```"
+    chat = _FakeChat(fenced)
+    agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())
+    resp = agent.invoke(_base_req())
+    assert resp.dialog == '"Hi choom."'
+
+
+def test_parse_response_strips_plain_code_fences() -> None:
+    fenced = "```\n" + _npc_json('"Hi."') + "\n```"
+    chat = _FakeChat(fenced)
+    agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())
+    resp = agent.invoke(_base_req())
+    assert resp.dialog == '"Hi."'
+
+
 def test_parse_response_rejects_missing_dialog_key() -> None:
     chat = _FakeChat('{"stage_direction": "leans"}')
     agent = NPCAgent(chat_fn=chat, model="m", npc=_base_req())

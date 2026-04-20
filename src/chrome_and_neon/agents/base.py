@@ -24,7 +24,31 @@ from chrome_and_neon.openrouter import ChatFn, ChatMessage
 __all__ = [
     "Agent",
     "AgentError",
+    "strip_json_fences",
 ]
+
+
+def strip_json_fences(text: str) -> str:
+    """Strip a leading/trailing Markdown code fence from a JSON-mode completion.
+
+    Some models (notably Haiku via OpenRouter) occasionally wrap their JSON
+    output in ```json ... ``` fences despite being asked for strict JSON mode.
+    The JSON itself is valid; only the fences are extra. This helper is
+    idempotent -- returns `text.strip()` unchanged when there's no fence.
+
+    Handles both the ```json\\n...\\n``` and plain ```\\n...\\n``` shapes.
+    """
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    # Drop opening fence (optionally with language tag) and optional newline.
+    first_nl = stripped.find("\n")
+    if first_nl == -1:
+        return stripped
+    body = stripped[first_nl + 1 :]
+    if body.endswith("```"):
+        body = body[:-3]
+    return body.strip()
 
 
 class AgentError(Exception):

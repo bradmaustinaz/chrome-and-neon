@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, ValidationError
 
-from chrome_and_neon.agents.base import Agent, AgentError
+from chrome_and_neon.agents.base import Agent, AgentError, strip_json_fences
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
 
@@ -186,7 +186,7 @@ class DMAgent(Agent[DMRequest, DMResponse]):
         ]
 
     def parse_response(self, text: str, request: DMRequest) -> DMResponse:
-        stripped = text.strip()
+        stripped = strip_json_fences(text)
         if not stripped:
             raise DMProtocolError("DM returned an empty completion.")
         try:

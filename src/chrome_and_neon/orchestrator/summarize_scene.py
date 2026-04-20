@@ -24,6 +24,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import Engine
 
+from chrome_and_neon.agents.dm import NpcSummary
 from chrome_and_neon.agents.summarizer import (
     SummarizerAgent,
     SummarizerRequest,
@@ -32,6 +33,7 @@ from chrome_and_neon.agents.summarizer import (
 from chrome_and_neon.memory import semantic as memory_semantic
 from chrome_and_neon.memory.store import CampaignMemoryStore
 from chrome_and_neon.memory.writer import (
+    NpcObservationInput,
     SemanticFactInput,
     WriteReport,
     apply_summarizer_response,
@@ -39,6 +41,7 @@ from chrome_and_neon.memory.writer import (
 from chrome_and_neon.rag.embedder import Embedder
 from chrome_and_neon.state.repo import (
     fetch_unsummarized_turns,
+    list_npcs,
     mark_turns_summarized,
     sum_unsummarized_scene_tokens,
 )
@@ -117,11 +120,20 @@ def maybe_summarize_scene(
     # hallucinated id can't corrupt the supersede chain.
     known_chroma_ids = {c.chroma_id for c in candidates}
 
+    # M7 follow-up: hand the summarizer the campaign's real NPC slugs so it
+    # doesn't invent slugs from display names. Same belt-and-braces defense
+    # as supersedes_ids -- any npc_observation whose slug isn't in the
+    # seeded set is dropped below.
+    seeded_npc_rows = list_npcs(engine)
+    seeded_slug_set = {n.slug for n in seeded_npc_rows}
+    seeded_summaries = [NpcSummary(slug=n.slug, name=n.name, role=n.role) for n in seeded_npc_rows]
+
     request = SummarizerRequest(
         scene_description=scene_description,
         session_ordinal_hint=None,
         turns=turn_records,
         existing_fact_candidates=candidates,
+        seeded_npcs=seeded_summaries,
     )
     response = summarizer_agent.invoke(request)
 
@@ -132,6 +144,18 @@ def maybe_summarize_scene(
     for fact in response.semantic_facts:
         real_ids = [cid for cid in fact.supersedes_ids if cid in known_chroma_ids]
         translated_facts.append(fact.model_copy(update={"supersedes_ids": real_ids}))
+
+    # Drop npc_observations whose slug isn't in the seeded set. Same
+    # hallucination-defense pattern as supersedes_ids above. When the
+    # campaign has no seeded NPCs at all, pass through unchanged so
+    # pre-M7 behavior is preserved.
+    filtered_npc_obs: list[NpcObservationInput]
+    if seeded_slug_set:
+        filtered_npc_obs = [
+            obs for obs in response.npc_observations if obs.npc_id in seeded_slug_set
+        ]
+    else:
+        filtered_npc_obs = list(response.npc_observations)
 
     # Capture `now` once so every memory record written in this scene share
     # the same `created_at_iso` -- episodic, semantic, and npc rows all get
@@ -152,7 +176,7 @@ def maybe_summarize_scene(
         now=now,
         episodic_summary=response.episodic_summary,
         semantic_facts=translated_facts,
-        npc_observations=response.npc_observations,
+        npc_observations=filtered_npc_obs,
     )
 
     # Mark turns so the next threshold check won't re-include them. Runs

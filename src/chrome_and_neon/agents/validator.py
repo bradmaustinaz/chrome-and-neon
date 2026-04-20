@@ -28,7 +28,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
-from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.agents.base import Agent, strip_json_fences
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
 from chrome_and_neon.rag.query import Citation
@@ -236,7 +236,7 @@ class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
 
     def parse_response(self, text: str, request: ValidatorRequest) -> ValidatorResponse:
         try:
-            parsed = ValidatorResponse.model_validate_json(text)
+            parsed = ValidatorResponse.model_validate_json(strip_json_fences(text))
         except ValidationError as exc:
             raise ValidatorProtocolError(
                 f"Validator returned JSON that did not match ValidatorResponse: {exc}"

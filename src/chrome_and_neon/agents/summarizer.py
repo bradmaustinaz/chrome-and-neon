@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, ValidationError
 
-from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.agents.base import Agent, strip_json_fences
+from chrome_and_neon.agents.dm import NpcSummary
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.memory.writer import NpcObservationInput, SemanticFactInput
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
@@ -54,6 +55,12 @@ class SummarizerRequest(BaseModel):
     session_ordinal_hint: int | None = None
     turns: list[TurnRecord] = Field(min_length=1)
     existing_fact_candidates: list[MemoryCitation] = Field(default_factory=list)
+    # M7 follow-up: pass the campaign's seeded NPCs so the summarizer emits
+    # `npc_observations.npc_id` values from this list only. Smoke test caught
+    # the summarizer inferring slugs from display names (e.g. emitting
+    # 'maya-luxembourg' for the seeded slug 'maya'). Empty list = pre-M7
+    # behavior (no constraint; unknown slugs flow through).
+    seeded_npcs: list[NpcSummary] = Field(default_factory=list)
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -107,6 +114,13 @@ SUMMARIZER_SYSTEM_PROMPT = (
     "own dialog (the DM delegated the line to them). Attribute such dialog to\n"
     "that NPC in your episodic summary, and consider it first-hand evidence\n"
     "when emitting `npc_observations` about that slug.\n"
+    "\n"
+    "SEEDED NPCs: the user message may include a SEEDED NPCs section listing the\n"
+    "canonical slug, display name, and role of every named NPC in this campaign.\n"
+    "When emitting `npc_observations.npc_id`, you MUST use one of those slugs\n"
+    "verbatim -- do NOT invent a new slug from the display name. If a scene\n"
+    "involves a named NPC not in the SEEDED NPCs list, do not emit an\n"
+    "`npc_observation` for them (the observation will be dropped).\n"
     "\n"
     "Output JSON only, matching this schema exactly:\n"
     "\n"
@@ -197,9 +211,23 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
             if request.session_ordinal_hint is not None
             else "(unknown)"
         )
+
+        # M7 follow-up: SEEDED NPCs block is the authoritative slug list.
+        # Omit when empty so pre-M7 callers don't get a "(none)" placeholder.
+        if request.seeded_npcs:
+            seeded_lines = [f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs]
+            seeded_section = (
+                "SEEDED NPCs (use ONLY these slugs in npc_observations.npc_id):\n"
+                + "\n".join(seeded_lines)
+                + "\n\n"
+            )
+        else:
+            seeded_section = ""
+
         user = (
             f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
             f"SESSION ORDINAL HINT: {session_hint}\n\n"
+            f"{seeded_section}"
             f"TURNS:\n{turns_block}\n\n"
             "EXISTING SEMANTIC FACTS (candidates for supersession -- "
             "reference by the `id` in brackets when emitting `supersedes_ids`):\n"
@@ -213,7 +241,7 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
 
     def parse_response(self, text: str, request: SummarizerRequest) -> SummarizerResponse:
         try:
-            return SummarizerResponse.model_validate_json(text)
+            return SummarizerResponse.model_validate_json(strip_json_fences(text))
         except ValidationError as exc:
             raise SummarizerProtocolError(
                 f"Summarizer returned JSON that did not match SummarizerResponse: {exc}"
