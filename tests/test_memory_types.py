@@ -123,7 +123,7 @@ def test_fact_category_literal_values() -> None:
             "embedding_model": "mxbai-embed-large",
             "source_scene_id": 1,
             "source_turn_id": 1,
-            "fact_category": cat,  # type: ignore[typeddict-item]
+            "fact_category": cat,
             "subject": "x",
             "superseded_by_id": "",
         }
@@ -139,6 +139,6 @@ def test_observation_kind_literal_values() -> None:
             "embedding_model": "mxbai-embed-large",
             "npc_id": "npc-1",
             "scene_id": 1,
-            "observation_kind": kind,  # type: ignore[typeddict-item]
+            "observation_kind": kind,
         }
         assert meta["observation_kind"] == kind

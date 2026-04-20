@@ -4,6 +4,8 @@ Phase A4+A5 (this commit): pure types + deterministic id helper.
 More facets land in A6-A9.
 """
 
+from __future__ import annotations
+
 from chrome_and_neon.memory.ids import make_memory_id
 from chrome_and_neon.memory.types import (
     BaseMemoryMetadata,
