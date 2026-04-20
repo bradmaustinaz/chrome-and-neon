@@ -241,6 +241,7 @@ def narrate(
         run_dm_turn,
     )
     from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.rag.query import Citation
     from chrome_and_neon.rag.query import query as rag_query_impl
     from chrome_and_neon.rag.store import RulebookStore
     from chrome_and_neon.state.db import get_active_slug, open_engine
@@ -302,10 +303,10 @@ def narrate(
         )
         store = RulebookStore.open(data_dir)
 
-        def _real_rag_query_fn(text: str, *, chunk_types: list[str], top_k: int) -> list:
+        def _real_rag_query_fn(text: str, *, chunk_types: list[str], top_k: int) -> list[Citation]:
             return rag_query_impl(
                 text,
-                chunk_types=chunk_types,
+                chunk_types=chunk_types,  # type: ignore[arg-type]
                 top_k=top_k,
                 book=None,
                 embedder=embedder,
