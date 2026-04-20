@@ -16,9 +16,12 @@ from chrome_and_neon.state.repo import (
     CampaignExistsError,
     CampaignInfo,
     backfill_validation_attempt_turn_ids,
+    close_open_scene,
+    close_open_session,
     create_campaign,
     ensure_open_session_and_scene,
     fetch_unsummarized_turns,
+    find_open_session_and_scene,
     list_campaigns,
     mark_turns_summarized,
     record_memory_record,
@@ -700,5 +703,112 @@ def test_update_superseded_raises_on_missing_id(tmp_path: Path) -> None:
             update_memory_record_superseded(
                 engine, chroma_id="does-not-exist", superseded_by_id="whatever"
             )
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# find_open_session_and_scene / close_open_scene / close_open_session
+# ---------------------------------------------------------------------------
+
+
+def test_find_open_returns_none_when_nothing_open(tmp_path: Path) -> None:
+    """Fresh campaign — no session or scene has been created yet."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        session_id, scene_id = find_open_session_and_scene(engine)
+        assert session_id is None
+        assert scene_id is None
+    finally:
+        engine.dispose()
+
+
+def test_find_open_returns_current_ids(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        ensure_session_id, ensure_scene_id = ensure_open_session_and_scene(engine)
+        found_session_id, found_scene_id = find_open_session_and_scene(engine)
+        assert found_session_id == ensure_session_id
+        assert found_scene_id == ensure_scene_id
+    finally:
+        engine.dispose()
+
+
+def test_close_open_scene_returns_none_when_no_open(tmp_path: Path) -> None:
+    """No scene has ever been created — close is a no-op returning None."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        result = close_open_scene(engine)
+        assert result is None
+    finally:
+        engine.dispose()
+
+
+def test_close_open_scene_sets_ended_at_and_returns_id(tmp_path: Path) -> None:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        _, scene_id = ensure_open_session_and_scene(engine)
+        closed_id = close_open_scene(engine)
+        assert closed_id == scene_id
+
+        with SASession(engine) as db:
+            scene = db.get(Scene, scene_id)
+            assert scene is not None
+            assert scene.ended_at is not None
+
+        # Second call with no open scene returns None.
+        assert close_open_scene(engine) is None
+    finally:
+        engine.dispose()
+
+
+def test_close_open_session_returns_none_when_no_open(tmp_path: Path) -> None:
+    """No session has ever been created — close is a no-op returning None."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        result = close_open_session(engine)
+        assert result is None
+    finally:
+        engine.dispose()
+
+
+def test_close_open_session_sets_ended_at_and_returns_id(tmp_path: Path) -> None:
+    from chrome_and_neon.state.models import Session as StateSession
+
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        session_id, _scene_id = ensure_open_session_and_scene(engine)
+        # Close the scene first so we don't leave an open scene under a closed session.
+        close_open_scene(engine)
+        closed_id = close_open_session(engine)
+        assert closed_id == session_id
+
+        with SASession(engine) as db:
+            sess = db.get(StateSession, session_id)
+            assert sess is not None
+            assert sess.ended_at is not None
+
+        # Second call with no open session returns None.
+        assert close_open_session(engine) is None
+    finally:
+        engine.dispose()
+
+
+def test_close_scene_then_find_open_returns_only_session(tmp_path: Path) -> None:
+    """After closing the scene, find_open reports the still-open session but no scene."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        session_id, _ = ensure_open_session_and_scene(engine)
+        close_open_scene(engine)
+        found_session_id, found_scene_id = find_open_session_and_scene(engine)
+        assert found_session_id == session_id
+        assert found_scene_id is None
     finally:
         engine.dispose()

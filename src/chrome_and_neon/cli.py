@@ -4,8 +4,17 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+
+if TYPE_CHECKING:
+    from sqlalchemy import Engine
+
+    from chrome_and_neon.agents.summarizer import SummarizerAgent
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.memory.store import CampaignMemoryStore
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
 
 # Windows terminals default stdout/stderr to the ANSI codepage (e.g. cp1252),
 # which crashes when rulebook PDFs surface glyphs outside that range (▶, “, —,
@@ -28,6 +37,70 @@ app = typer.Typer(
 _rag_query_fn = None
 # Same monkeypatch seam for the memory-query closure (episodic + semantic).
 _memory_query_fn = None
+
+
+def _build_memory_stack(
+    settings: Settings, data_dir: Path, slug: str
+) -> tuple[Engine, CampaignMemoryStore, OllamaEmbedder, SummarizerAgent]:
+    """Construct the engine + memory store + embedder + summarizer.
+
+    Shared setup for `narrate`, `end-scene`, `end-session`. The caller
+    is responsible for `engine.dispose()`.
+    """
+    from chrome_and_neon.agents.summarizer import SummarizerAgent
+    from chrome_and_neon.memory.store import CampaignMemoryStore
+    from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.state.db import open_engine
+
+    client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
+    summ_cfg = settings.models.summarizer
+    emb_cfg = settings.models.embedder
+    summ_chat = with_transient_retries(client.chat)
+    summarizer_agent = SummarizerAgent(
+        chat_fn=summ_chat,
+        model=summ_cfg.model,
+        temperature=summ_cfg.temperature,
+        max_tokens=summ_cfg.max_tokens,
+    )
+    embedder = OllamaEmbedder(
+        base_url=emb_cfg.base_url,
+        model=emb_cfg.model,
+        dim=emb_cfg.dim,
+        batch_size=emb_cfg.batch_size,
+        api_key=emb_cfg.api_key,
+    )
+    memory_store = CampaignMemoryStore.open(data_dir, slug)
+    engine = open_engine(data_dir, slug)
+    return engine, memory_store, embedder, summarizer_agent
+
+
+def _resolve_campaign_slug(settings: Settings, campaign: str | None) -> str:
+    """Resolve the campaign slug: explicit override > active pointer.
+
+    Errors and exits with code 1 if no campaign is resolvable, or if the
+    resolved slug's `state.db` does not exist. Shared between `narrate`,
+    `end-scene`, and `end-session`.
+    """
+    from chrome_and_neon.state.db import get_active_slug
+
+    data_dir = settings.env.chrome_neon_data_dir
+    slug = campaign or get_active_slug(data_dir)
+    if slug is None:
+        typer.secho(
+            "No active campaign. Run `chrome-and-neon new-campaign <name>` first, "
+            "or pass --campaign <slug>.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    db_path = data_dir / "campaigns" / slug / "state.db"
+    if not db_path.is_file():
+        typer.secho(f"Campaign {slug!r} not found at {db_path}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    return slug
 
 
 @app.callback(invoke_without_command=True)
@@ -235,23 +308,20 @@ def narrate(
 ) -> None:
     """Run one DM narration turn through the validator + retry loop, persist on pass."""
     from chrome_and_neon.agents.dm import DMAgent, DMRequest
-    from chrome_and_neon.agents.summarizer import SummarizerAgent, SummarizerProtocolError
+    from chrome_and_neon.agents.summarizer import SummarizerProtocolError
     from chrome_and_neon.agents.validator import ValidatorAgent, ValidatorProtocolError
     from chrome_and_neon.config import Settings
     from chrome_and_neon.memory import episodic as memory_episodic
     from chrome_and_neon.memory import semantic as memory_semantic
     from chrome_and_neon.memory.query import MemoryCitation
-    from chrome_and_neon.memory.store import CampaignMemoryStore
     from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
     from chrome_and_neon.orchestrator import (
         ValidatorExhaustedError,
         run_dm_turn,
     )
-    from chrome_and_neon.rag.embedder import OllamaEmbedder
     from chrome_and_neon.rag.query import Citation
     from chrome_and_neon.rag.query import query as rag_query_impl
     from chrome_and_neon.rag.store import RulebookStore
-    from chrome_and_neon.state.db import get_active_slug, open_engine
     from chrome_and_neon.state.repo import ensure_open_session_and_scene
 
     try:
@@ -262,29 +332,17 @@ def narrate(
         sys.exit(1)
 
     data_dir = settings.env.chrome_neon_data_dir
-    slug = campaign or get_active_slug(data_dir)
-    if slug is None:
-        typer.secho(
-            "No active campaign. Run `chrome-and-neon new-campaign <name>` first, "
-            "or pass --campaign <slug>.",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        sys.exit(1)
+    slug = _resolve_campaign_slug(settings, campaign)
 
-    db_path = data_dir / "campaigns" / slug / "state.db"
-    if not db_path.is_file():
-        typer.secho(f"Campaign {slug!r} not found at {db_path}", fg=typer.colors.RED, err=True)
-        sys.exit(1)
+    # Shared engine + memory store + embedder + summarizer setup.
+    engine, memory_store, embedder, summarizer_agent = _build_memory_stack(settings, data_dir, slug)
 
+    # DM + validator agents are narrate-only; not part of the shared stack.
     client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
     dm_cfg = settings.models.dm
     val_cfg = settings.models.validator
-    summ_cfg = settings.models.summarizer
-
     dm_chat = with_transient_retries(client.chat)
     val_chat = with_transient_retries(client.chat)
-    summ_chat = with_transient_retries(client.chat)
 
     dm_agent = DMAgent(
         chat_fn=dm_chat,
@@ -298,27 +356,6 @@ def narrate(
         temperature=val_cfg.temperature,
         max_tokens=val_cfg.max_tokens,
     )
-    summarizer_agent = SummarizerAgent(
-        chat_fn=summ_chat,
-        model=summ_cfg.model,
-        temperature=summ_cfg.temperature,
-        max_tokens=summ_cfg.max_tokens,
-    )
-
-    # Build the embedder ONCE — shared by RAG and memory. Both closures
-    # and the post-pass summarizer call all reuse this instance.
-    emb_cfg = settings.models.embedder
-    embedder = OllamaEmbedder(
-        base_url=emb_cfg.base_url,
-        model=emb_cfg.model,
-        dim=emb_cfg.dim,
-        batch_size=emb_cfg.batch_size,
-        api_key=emb_cfg.api_key,
-    )
-
-    # Per-campaign memory store (three Chroma collections under
-    # data/campaigns/<slug>/chroma/). Lazily builds collections on open.
-    memory_store = CampaignMemoryStore.open(data_dir, slug)
 
     # Expose the RAG query closure at module scope so tests can monkeypatch it.
     # Only build and set the real closure if it hasn't been pre-patched by a test.
@@ -358,7 +395,6 @@ def narrate(
 
     memory_fn = globals()["_memory_query_fn"]
 
-    engine = open_engine(data_dir, slug)
     try:
         session_id, scene_id = ensure_open_session_and_scene(engine)
         try:
@@ -412,6 +448,146 @@ def narrate(
         engine.dispose()
 
     typer.echo(result.narration)
+
+
+@app.command("end-scene")
+def end_scene(
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Close the currently-open scene after flushing pending summarization."""
+    from chrome_and_neon.agents.summarizer import SummarizerProtocolError
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.orchestrator import maybe_summarize_scene
+    from chrome_and_neon.state.repo import close_open_scene, find_open_session_and_scene
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        typer.echo("Make sure `.env` has OPENROUTER_API_KEY set.", err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    slug = _resolve_campaign_slug(settings, campaign)
+
+    engine, memory_store, embedder, summarizer_agent = _build_memory_stack(settings, data_dir, slug)
+    try:
+        session_id, scene_id = find_open_session_and_scene(engine)
+        if scene_id is None:
+            typer.echo("No open scene to end.")
+            return
+        assert session_id is not None  # scene_id is not None implies session_id is not None
+
+        # Force-flush any unsummarized turns via threshold=0.
+        try:
+            report = maybe_summarize_scene(
+                engine=engine,
+                memory_store=memory_store,
+                embedder=embedder,
+                summarizer_agent=summarizer_agent,
+                campaign_slug=slug,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="(scene-end flush)",
+                threshold=0,
+            )
+        except SummarizerProtocolError as exc:
+            typer.secho(
+                f"[summarizer protocol error] {exc}. "
+                "The summarizer returned malformed JSON - check model/prompt config. "
+                "The scene was NOT closed; fix the summarizer and re-run end-scene.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            sys.exit(1)
+
+        closed_id = close_open_scene(engine)
+        if report is not None:
+            typer.echo(
+                f"Scene {closed_id} closed. Summarizer wrote "
+                f"{report.episodic_written} episodic, "
+                f"{report.semantic_written} semantic, "
+                f"{report.npc_written} npc records."
+            )
+        else:
+            typer.echo(f"Scene {closed_id} closed. No unsummarized turns to flush.")
+    finally:
+        engine.dispose()
+
+
+@app.command("end-session")
+def end_session(
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Close the currently-open session (and any open scene first).
+
+    If `session.consolidate_on_end` is True (default), any open scene is
+    flushed through the summarizer before being closed. With it False,
+    scene+session are closed without running the summarizer — pending
+    turns stay unsummarized.
+    """
+    from chrome_and_neon.agents.summarizer import SummarizerProtocolError
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.orchestrator import maybe_summarize_scene
+    from chrome_and_neon.state.repo import (
+        close_open_scene,
+        close_open_session,
+        find_open_session_and_scene,
+    )
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        typer.echo("Make sure `.env` has OPENROUTER_API_KEY set.", err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    slug = _resolve_campaign_slug(settings, campaign)
+
+    engine, memory_store, embedder, summarizer_agent = _build_memory_stack(settings, data_dir, slug)
+    try:
+        session_id, scene_id = find_open_session_and_scene(engine)
+        if session_id is None:
+            typer.echo("No open session to end.")
+            return
+
+        # If a scene is open, flush (optionally) and close it BEFORE the session
+        # so the partial unique index on scene(session_id) WHERE ended_at IS NULL
+        # stays valid at every step.
+        if scene_id is not None:
+            if settings.campaign.session.consolidate_on_end:
+                try:
+                    maybe_summarize_scene(
+                        engine=engine,
+                        memory_store=memory_store,
+                        embedder=embedder,
+                        summarizer_agent=summarizer_agent,
+                        campaign_slug=slug,
+                        session_id=session_id,
+                        scene_id=scene_id,
+                        scene_description="(session-end flush)",
+                        threshold=0,
+                    )
+                except SummarizerProtocolError as exc:
+                    typer.secho(
+                        f"[summarizer protocol error] {exc}. "
+                        "The summarizer returned malformed JSON - check model/prompt config. "
+                        "The session was NOT closed; fix the summarizer and re-run end-session.",
+                        fg=typer.colors.RED,
+                        err=True,
+                    )
+                    sys.exit(1)
+            close_open_scene(engine)
+
+        closed_session_id = close_open_session(engine)
+        typer.echo(f"Session {closed_session_id} closed.")
+    finally:
+        engine.dispose()
 
 
 def main() -> None:
