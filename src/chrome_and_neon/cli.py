@@ -26,6 +26,8 @@ app = typer.Typer(
 # Exposed at module scope so tests can monkeypatch before calling narrate.
 # Set to the real RAG closure on first narrate call; tests pre-patch with raising=False.
 _rag_query_fn = None
+# Same monkeypatch seam for the memory-query closure (episodic + semantic).
+_memory_query_fn = None
 
 
 @app.callback(invoke_without_command=True)
@@ -233,8 +235,13 @@ def narrate(
 ) -> None:
     """Run one DM narration turn through the validator + retry loop, persist on pass."""
     from chrome_and_neon.agents.dm import DMAgent, DMRequest
+    from chrome_and_neon.agents.summarizer import SummarizerAgent, SummarizerProtocolError
     from chrome_and_neon.agents.validator import ValidatorAgent, ValidatorProtocolError
     from chrome_and_neon.config import Settings
+    from chrome_and_neon.memory import episodic as memory_episodic
+    from chrome_and_neon.memory import semantic as memory_semantic
+    from chrome_and_neon.memory.query import MemoryCitation
+    from chrome_and_neon.memory.store import CampaignMemoryStore
     from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
     from chrome_and_neon.orchestrator import (
         ValidatorExhaustedError,
@@ -273,9 +280,11 @@ def narrate(
     client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
     dm_cfg = settings.models.dm
     val_cfg = settings.models.validator
+    summ_cfg = settings.models.summarizer
 
     dm_chat = with_transient_retries(client.chat)
     val_chat = with_transient_retries(client.chat)
+    summ_chat = with_transient_retries(client.chat)
 
     dm_agent = DMAgent(
         chat_fn=dm_chat,
@@ -289,18 +298,31 @@ def narrate(
         temperature=val_cfg.temperature,
         max_tokens=val_cfg.max_tokens,
     )
+    summarizer_agent = SummarizerAgent(
+        chat_fn=summ_chat,
+        model=summ_cfg.model,
+        temperature=summ_cfg.temperature,
+        max_tokens=summ_cfg.max_tokens,
+    )
+
+    # Build the embedder ONCE — shared by RAG and memory. Both closures
+    # and the post-pass summarizer call all reuse this instance.
+    emb_cfg = settings.models.embedder
+    embedder = OllamaEmbedder(
+        base_url=emb_cfg.base_url,
+        model=emb_cfg.model,
+        dim=emb_cfg.dim,
+        batch_size=emb_cfg.batch_size,
+        api_key=emb_cfg.api_key,
+    )
+
+    # Per-campaign memory store (three Chroma collections under
+    # data/campaigns/<slug>/chroma/). Lazily builds collections on open.
+    memory_store = CampaignMemoryStore.open(data_dir, slug)
 
     # Expose the RAG query closure at module scope so tests can monkeypatch it.
     # Only build and set the real closure if it hasn't been pre-patched by a test.
     if globals()["_rag_query_fn"] is None:
-        emb_cfg = settings.models.embedder
-        embedder = OllamaEmbedder(
-            base_url=emb_cfg.base_url,
-            model=emb_cfg.model,
-            dim=emb_cfg.dim,
-            batch_size=emb_cfg.batch_size,
-            api_key=emb_cfg.api_key,
-        )
         store = RulebookStore.open(data_dir)
 
         def _real_rag_query_fn(text: str, *, chunk_types: list[str], top_k: int) -> list[Citation]:
@@ -317,14 +339,29 @@ def narrate(
 
     rag_fn = globals()["_rag_query_fn"]
 
+    # Memory-query closure — same monkeypatch pattern as RAG so tests can
+    # swap in a spy without reaching into Chroma.
+    if globals()["_memory_query_fn"] is None:
+
+        def _real_memory_query_fn(
+            text: str, *, top_k: int
+        ) -> tuple[list[MemoryCitation], list[MemoryCitation]]:
+            episodic_hits = memory_episodic.query(
+                text, top_k=top_k, embedder=embedder, store=memory_store
+            )
+            semantic_hits = memory_semantic.query(
+                text, top_k=top_k, embedder=embedder, store=memory_store
+            )
+            return episodic_hits, semantic_hits
+
+        globals()["_memory_query_fn"] = _real_memory_query_fn
+
+    memory_fn = globals()["_memory_query_fn"]
+
     engine = open_engine(data_dir, slug)
     try:
         session_id, scene_id = ensure_open_session_and_scene(engine)
         try:
-            # D13: signature now takes session_id + campaign_slug for the
-            # summarizer. Memory wiring (memory_query, summarizer_agent,
-            # memory_store, embedder) is E14's scope — leaving those None
-            # keeps the CLI on the M5-compatible path until E14 lands.
             result = run_dm_turn(
                 request=DMRequest(scene_description=scene, player_input=player),
                 dm_agent=dm_agent,
@@ -335,6 +372,12 @@ def narrate(
                 session_id=session_id,
                 campaign_slug=slug,
                 max_retries=settings.campaign.validator.max_retries,
+                memory_query=memory_fn,
+                summarizer_agent=summarizer_agent,
+                memory_store=memory_store,
+                embedder=embedder,
+                summarize_threshold=settings.campaign.memory.summarize_scene_after_tokens,
+                memory_top_k=settings.campaign.rag.top_k,
             )
         except ValidatorExhaustedError as exc:
             cite = ""
@@ -352,6 +395,15 @@ def narrate(
             typer.secho(
                 f"[validator protocol error] {exc}. "
                 "The validator returned malformed JSON - check model/prompt config.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            sys.exit(1)
+        except SummarizerProtocolError as exc:
+            typer.secho(
+                f"[summarizer protocol error] {exc}. "
+                "The summarizer returned malformed JSON - check model/prompt config. "
+                "The DM turn was persisted before this error; inspect DB state.",
                 fg=typer.colors.RED,
                 err=True,
             )

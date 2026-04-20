@@ -36,6 +36,11 @@ def stub_rag(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda text, *, chunk_types, top_k: [],
         raising=False,
     )
+    monkeypatch.setattr(
+        "chrome_and_neon.cli._memory_query_fn",
+        lambda text, *, top_k: ([], []),
+        raising=False,
+    )
 
 
 def test_new_campaign_creates_db_and_sets_active(data_env: Path) -> None:
