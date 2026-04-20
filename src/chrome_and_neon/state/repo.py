@@ -41,6 +41,7 @@ __all__ = [
     "ensure_open_session_and_scene",
     "fetch_unsummarized_turns",
     "find_open_session_and_scene",
+    "get_scene",
     "list_campaigns",
     "mark_turns_summarized",
     "record_memory_record",
@@ -455,6 +456,18 @@ def find_open_session_and_scene(engine: Engine) -> tuple[int | None, int | None]
             )
         ).first()
         return open_session.id, (open_scene.id if open_scene is not None else None)
+
+
+def get_scene(engine: Engine, scene_id: int) -> Scene | None:
+    """Return the Scene row with the given id, or None if it doesn't exist.
+
+    Used by CLI commands (`end-scene`, `end-session`) to recover a scene's
+    human-authored title/description for downstream consumers (e.g. the
+    summarizer prompt). Single-row lookup — `.one_or_none()` is the right
+    shape here; not a list materialization.
+    """
+    with SASession(engine) as db:
+        return db.exec(select(Scene).where(Scene.id == scene_id)).one_or_none()
 
 
 def close_open_scene(engine: Engine) -> int | None:

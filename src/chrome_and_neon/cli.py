@@ -103,6 +103,26 @@ def _resolve_campaign_slug(settings: Settings, campaign: str | None) -> str:
     return slug
 
 
+def _scene_seed(scene: object | None) -> str:
+    """Best-effort scene_description string for the end-* flush commands.
+
+    `maybe_summarize_scene` uses the scene_description both as the
+    semantic-candidate retrieval seed AND as the summarizer's prompt
+    context — a placeholder string like "(scene-end flush)" wastes
+    both. Prefer `scene.description`, fall back to `scene.title`, then
+    to a generic marker so the call doesn't fail.
+    """
+    if scene is None:
+        return "(scene-end flush)"
+    desc = getattr(scene, "description", None)
+    if desc:
+        return str(desc)
+    title = getattr(scene, "title", None)
+    if title:
+        return str(title)
+    return "(scene-end flush)"
+
+
 @app.callback(invoke_without_command=True)
 def default(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
@@ -460,7 +480,7 @@ def end_scene(
     from chrome_and_neon.agents.summarizer import SummarizerProtocolError
     from chrome_and_neon.config import Settings
     from chrome_and_neon.orchestrator import maybe_summarize_scene
-    from chrome_and_neon.state.repo import close_open_scene, find_open_session_and_scene
+    from chrome_and_neon.state.repo import close_open_scene, find_open_session_and_scene, get_scene
 
     try:
         settings = Settings.load()
@@ -480,7 +500,12 @@ def end_scene(
             return
         assert session_id is not None  # scene_id is not None implies session_id is not None
 
-        # Force-flush any unsummarized turns via threshold=0.
+        # Force-flush any unsummarized turns via threshold=0. Fetch the real
+        # scene description/title — it's both the semantic-candidate retrieval
+        # seed inside maybe_summarize_scene AND the summarizer's prompt
+        # context. A placeholder string wastes both.
+        scene = get_scene(engine, scene_id)
+        scene_description = _scene_seed(scene)
         try:
             report = maybe_summarize_scene(
                 engine=engine,
@@ -490,7 +515,7 @@ def end_scene(
                 campaign_slug=slug,
                 session_id=session_id,
                 scene_id=scene_id,
-                scene_description="(scene-end flush)",
+                scene_description=scene_description,
                 threshold=0,
             )
         except SummarizerProtocolError as exc:
@@ -537,6 +562,7 @@ def end_session(
         close_open_scene,
         close_open_session,
         find_open_session_and_scene,
+        get_scene,
     )
 
     try:
@@ -561,6 +587,8 @@ def end_session(
         # stays valid at every step.
         if scene_id is not None:
             if settings.campaign.session.consolidate_on_end:
+                scene = get_scene(engine, scene_id)
+                scene_description = _scene_seed(scene)
                 try:
                     maybe_summarize_scene(
                         engine=engine,
@@ -570,7 +598,7 @@ def end_session(
                         campaign_slug=slug,
                         session_id=session_id,
                         scene_id=scene_id,
-                        scene_description="(session-end flush)",
+                        scene_description=scene_description,
                         threshold=0,
                     )
                 except SummarizerProtocolError as exc:
