@@ -265,3 +265,35 @@ def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> N
             assert a.turn_id == turns[0].id
     finally:
         engine.dispose()
+
+
+def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
+    engine, scene_id = _make_engine_and_scene(tmp_path)
+    try:
+        # First DM call returns whitespace -> DMAgent.parse_response raises AgentError.
+        # Orchestrator should record a MALFORMED attempt and retry.
+        # Second DM call returns real content; validator passes.
+        dm_chat = _ScriptedChat(["   ", "The rain falls."])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="m")
+        validator = ValidatorAgent(chat_fn=val_chat, model="m")
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag_query,
+            engine=engine,
+            scene_id=scene_id,
+            max_retries=3,
+        )
+
+        assert result.attempts == 2
+        assert result.narration == "The rain falls."
+        with SASession(engine) as db:
+            attempts = list(db.scalars(select(ValidationAttempt)))
+        assert len(attempts) == 1
+        assert attempts[0].category == "malformed"
+        assert attempts[0].rejected_narration.strip() == ""
+    finally:
+        engine.dispose()

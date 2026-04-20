@@ -17,10 +17,12 @@ from typing import Protocol
 from pydantic import BaseModel
 from sqlalchemy import Engine
 
+from chrome_and_neon.agents.base import AgentError
 from chrome_and_neon.agents.dm import DMAgent, DMRequest
 from chrome_and_neon.agents.validator import (
     Fail,
     Pass,
+    RejectionCategory,
     ValidatorAgent,
     ValidatorRequest,
     ValidatorResponse,
@@ -119,8 +121,42 @@ def run_dm_turn(
     for attempt_idx in range(1, max_attempts + 1):
         # Attempt 1: history is [system, user].
         # Attempt 2+: history already has prior (assistant, user) pairs appended.
-        dm_response = dm_agent.invoke_with_messages(history, request)
-        narration = dm_response.narration
+        # Call chat_fn directly so we retain the raw text if parse_response raises AgentError.
+        raw_response = dm_agent.chat_fn(
+            model=dm_agent.model,
+            messages=history,
+            temperature=dm_agent.temperature,
+            max_tokens=dm_agent.max_tokens,
+            response_format=None,
+        )
+        raw_text = raw_response.content
+
+        try:
+            dm_response = dm_agent.parse_response(raw_text, request)
+            narration = dm_response.narration
+        except AgentError as exc:
+            malformed_fail = Fail(
+                category=RejectionCategory.MALFORMED,
+                reason=f"DM returned empty or unparseable output: {exc}",
+                citation=None,
+            )
+            last_fail = malformed_fail
+            record_validation_attempt(
+                engine,
+                scene_id=scene_id,
+                attempt_ordinal=attempt_idx,
+                rejected_narration=raw_text,
+                category=malformed_fail.category.value,
+                reason=malformed_fail.reason,
+                citation_book=None,
+                citation_page=None,
+                citation_section=None,
+                validator_model=validator_agent.model,
+            )
+            recorded_ordinals.append(attempt_idx)
+            history.append(ChatMessage(role="assistant", content=raw_text))
+            history.append(ChatMessage(role="user", content=_format_rejection(malformed_fail)))
+            continue
 
         citations = rag_query(narration, chunk_types=["rules"], top_k=6)
         verdict_response: ValidatorResponse = validator_agent.invoke(
