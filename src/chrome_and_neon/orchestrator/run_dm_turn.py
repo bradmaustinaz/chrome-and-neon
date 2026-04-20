@@ -79,6 +79,10 @@ class MemoryQueryFn(Protocol):
     DM receives both concatenated as `memory_context`; validator receives
     only `semantic` as `canon_context`. Semantic facts are treated as
     campaign canon; episodic summaries are recent-context narrative.
+
+    `top_k` is per-list: the closure returns up to `top_k` episodic and
+    up to `top_k` semantic citations (so up to `2 * top_k` records total
+    flow into the DM's `memory_context`).
     """
 
     def __call__(
@@ -160,13 +164,30 @@ def run_dm_turn(
       `scene + player_input` as seed. Returns (episodic, semantic). The
       DM request is rebuilt with `memory_context = episodic + semantic`;
       the validator receives `canon_context = semantic only`.
-    - `summarizer_agent` + `memory_store` + `embedder` (all three or
-      none): post-pass hook into `maybe_summarize_scene`. If any is
-      None, summarization is skipped — the DM turn is still persisted.
+    - `summarizer_agent` + `memory_store` + `embedder`: must be all-three
+      or all-None. Raises `ValueError` on partial configuration so
+      misconfigured callers fail fast instead of silently skipping
+      summarization. Post-pass calls `maybe_summarize_scene`.
     - `session_id` + `campaign_slug` are required so the summarizer
       knows which session/campaign to write under. They are unused
       when all three summarizer deps are None.
+
+    **Persistence note:** on a DM pass, `record_turn` +
+    `backfill_validation_attempt_turn_ids` commit BEFORE the summarizer
+    is called. A `SummarizerProtocolError` therefore propagates out of
+    this function AFTER the Turn has already been persisted. Callers
+    treating this raise as "nothing happened" will be wrong — check
+    the DB state in that case.
     """
+    # Fail fast on partial summarizer configuration. All-three or all-None.
+    _configured = [summarizer_agent is not None, memory_store is not None, embedder is not None]
+    if any(_configured) and not all(_configured):
+        raise ValueError(
+            "summarizer_agent, memory_store, and embedder must all be set or all be None; "
+            f"got summarizer_agent={summarizer_agent is not None}, "
+            f"memory_store={memory_store is not None}, embedder={embedder is not None}"
+        )
+
     # Memory query: happens ONCE per turn, before the retry loop. The
     # scene and player input are fixed across retries, so the memory
     # context is too. `canon_ctx` is semantic-only (validator scope);
