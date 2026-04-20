@@ -25,9 +25,14 @@ from chrome_and_neon.state.repo import (
     backfill_validation_attempt_turn_ids,
     create_campaign,
     ensure_open_session_and_scene,
+    fetch_unsummarized_turns,
     list_campaigns,
+    mark_turns_summarized,
+    record_memory_record,
     record_turn,
     record_validation_attempt,
+    sum_unsummarized_scene_tokens,
+    update_memory_record_superseded,
 )
 
 __all__ = [
@@ -45,13 +50,18 @@ __all__ = [
     "clear_active_slug",
     "create_campaign",
     "ensure_open_session_and_scene",
+    "fetch_unsummarized_turns",
     "get_active_slug",
     "init_db",
     "list_campaigns",
+    "mark_turns_summarized",
     "open_engine",
+    "record_memory_record",
     "record_turn",
     "record_validation_attempt",
     "set_active_slug",
     "slugify",
+    "sum_unsummarized_scene_tokens",
+    "update_memory_record_superseded",
     "utcnow",
 ]
