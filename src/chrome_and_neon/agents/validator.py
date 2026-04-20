@@ -26,7 +26,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from chrome_and_neon.agents.base import Agent
 from chrome_and_neon.memory.query import MemoryCitation
@@ -75,8 +75,18 @@ class ValidatorRequest(BaseModel):
     dm_narration: str
     rag_context: list[Citation]
     canon_context: list[MemoryCitation] = Field(default_factory=list)
+    speaker_mode: Literal["dm", "npc"] = "dm"
+    speaker_npc_slug: str | None = None
 
     model_config = {"arbitrary_types_allowed": True}
+
+    @model_validator(mode="after")
+    def _npc_mode_requires_slug(self) -> ValidatorRequest:
+        if self.speaker_mode == "npc" and not self.speaker_npc_slug:
+            raise ValueError(
+                "ValidatorRequest: speaker_mode='npc' requires a non-empty speaker_npc_slug"
+            )
+        return self
 
 
 VALIDATOR_SYSTEM_PROMPT = (
@@ -109,6 +119,13 @@ VALIDATOR_SYSTEM_PROMPT = (
     ' category "canon_contradiction" and a reason that quotes the specific'
     " contradicted fact. No rulebook citation is required for this category --"
     " canon is cited by its text, not by a page.\n"
+    "\n"
+    "NPC MODE:\n"
+    "If the request is for an NPC's dialogue (SPEAKER MODE: npc), the ESTABLISHED\n"
+    "CANON section additionally includes observations the speaking NPC has made in\n"
+    "prior scenes. The NPC contradicting any of those observations -- about the PC,\n"
+    "the world, or itself -- is a canon_contradiction, the same as contradicting\n"
+    "campaign semantic canon. No rulebook citation is required.\n"
     "\n"
     "Otherwise, emit Pass.\n"
     "\n"
@@ -196,7 +213,15 @@ class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
             ]
             canon_section = "ESTABLISHED CANON:\n" + "\n".join(canon_lines) + "\n\n"
 
+        # M7 C6: first line declares the speaker mode so the LLM can apply
+        # the NPC MODE rule. DM mode is the default and pre-M7 status quo.
+        if request.speaker_mode == "npc":
+            speaker_line = f"SPEAKER MODE: npc ({request.speaker_npc_slug})\n\n"
+        else:
+            speaker_line = "SPEAKER MODE: dm\n\n"
+
         user = (
+            f"{speaker_line}"
             f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
             f"PLAYER INPUT:\n{player_block}\n\n"
             f"{canon_section}"
