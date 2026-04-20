@@ -194,8 +194,8 @@ def test_build_messages_renders_available_npcs_when_seeded() -> None:
     req = DMRequest(
         scene_description="At The Afterlife.",
         seeded_npcs=[
-            NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer"),
-            NpcSummary(slug="rex", name="Rex Chen", role="solo"),
+            NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer", pronouns="she/her"),
+            NpcSummary(slug="rex", name="Rex Chen", role="solo", pronouns="he/him"),
         ],
     )
     msgs = agent.build_messages(req)
@@ -204,9 +204,20 @@ def test_build_messages_renders_available_npcs_when_seeded() -> None:
     assert "- maya" in user
     assert "Maya Luxembourg" in user
     assert "fixer" in user
+    assert "she/her" in user
     assert "- rex" in user
     assert "Rex Chen" in user
     assert "solo" in user
+    assert "he/him" in user
+
+
+def test_system_prompt_forbids_inventing_npc_details() -> None:
+    """DM must not invent details for seeded NPCs -- respect canon instead."""
+    from chrome_and_neon.agents.dm import SYSTEM_PROMPT
+
+    assert "do not invent" in SYSTEM_PROMPT.lower() or "do not fabricate" in SYSTEM_PROMPT.lower()
+    # Must reference canon as the authority for NPC details.
+    assert "ESTABLISHED CANON" in SYSTEM_PROMPT or "canon" in SYSTEM_PROMPT.lower()
 
 
 def test_build_messages_omits_available_npcs_block_when_empty() -> None:

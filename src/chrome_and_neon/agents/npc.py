@@ -37,6 +37,10 @@ __all__ = [
 
 NPC_SYSTEM_PROMPT_TEMPLATE = """You are {npc_name}, a {npc_role} in Night City in 2045.
 
+You use {npc_pronouns} pronouns. Speak of yourself using these pronouns when
+self-referencing, and expect others in-scene to use them as well. Pronoun
+drift will be rejected as a canon_contradiction.
+
 This is your character dossier -- treat it as ground truth about yourself:
 
 {npc_dossier}
@@ -88,6 +92,7 @@ class NPCRequest(BaseModel):
     npc_slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")
     npc_name: str = Field(min_length=1, max_length=200)
     npc_role: str = Field(min_length=1, max_length=100)
+    npc_pronouns: str = Field(min_length=1, max_length=40)
     npc_dossier: str = Field(min_length=1)
 
     scene_description: str = Field(min_length=1)
@@ -151,6 +156,7 @@ class NPCAgent(Agent[NPCRequest, NPCResponse]):
         system = NPC_SYSTEM_PROMPT_TEMPLATE.format(
             npc_name=request.npc_name,
             npc_role=request.npc_role,
+            npc_pronouns=request.npc_pronouns,
             npc_dossier=request.npc_dossier.strip(),
         )
 
@@ -222,6 +228,7 @@ def build_npc_agent(
         npc_slug=npc.slug,
         npc_name=npc.name,
         npc_role=npc.role,
+        npc_pronouns=npc.pronouns,
         npc_dossier=npc.dossier_text,
         scene_description="(placeholder - replaced at invoke time)",
         dm_narration="(placeholder - replaced at invoke time)",

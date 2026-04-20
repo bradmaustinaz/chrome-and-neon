@@ -88,6 +88,7 @@ def _base_req(**overrides: object) -> NPCRequest:
         "npc_slug": "maya",
         "npc_name": "Maya Luxembourg",
         "npc_role": "fixer",
+        "npc_pronouns": "she/her",
         "npc_dossier": "Runs a shop out of The Afterlife. Lost her left arm in the 4th Corp War.",
         "scene_description": "A rainy alley behind The Afterlife.",
         "dm_narration": "You step out of the rain, hands visible.",
@@ -114,6 +115,36 @@ def test_system_prompt_interpolates_npc_fields() -> None:
     assert "Maya Luxembourg" in system
     assert "fixer" in system
     assert "lost her left arm" in system.lower()
+
+
+def test_system_prompt_declares_pronouns() -> None:
+    req = _base_req(npc_pronouns="they/them")
+    agent = NPCAgent(chat_fn=_FakeChat(""), model="m", npc=req)
+    system = agent.build_messages(req)[0].content
+    assert "they/them" in system
+    # Prompt must explicitly tell the NPC to use these pronouns when referring
+    # to themselves, so first-person pronoun choice doesn't drift.
+    assert "pronoun" in system.lower()
+
+
+def test_factory_propagates_pronouns_into_request() -> None:
+    from chrome_and_neon.agents.npc import build_npc_agent
+
+    npc = NPC(
+        slug="kai",
+        name="Kai Rho",
+        role="netrunner",
+        pronouns="they/them",
+        dossier_text="Lives in the stacks.",
+    )
+    role = RoleModel(model="anthropic/claude-haiku-4-5", temperature=0.9, max_tokens=1024)
+
+    def _chat(**_: object) -> ChatResponse:
+        return ChatResponse(content='{"dialog": "x"}', model="unused")
+
+    agent = build_npc_agent(npc=npc, chat_fn=_chat, role_defaults=role)
+    # The base request stored on the agent carries the pronouns.
+    assert agent._npc.npc_pronouns == "they/them"  # type: ignore[attr-defined]
 
 
 def test_build_messages_renders_dm_context_and_player_input() -> None:
@@ -282,6 +313,7 @@ def test_factory_uses_role_defaults_when_npc_has_no_override() -> None:
         slug="maya",
         name="Maya",
         role="fixer",
+        pronouns="she/her",
         dossier_text="x",
     )
     role = RoleModel(
@@ -300,6 +332,7 @@ def test_factory_uses_model_override_when_set() -> None:
         slug="rex",
         name="Rex",
         role="solo",
+        pronouns="he/him",
         dossier_text="x",
         model_override="anthropic/claude-opus-4-7",
     )
@@ -315,6 +348,7 @@ def test_factory_uses_temperature_override_when_set() -> None:
         slug="kai",
         name="Kai",
         role="netrunner",
+        pronouns="they/them",
         dossier_text="x",
         temperature_override=0.4,
     )

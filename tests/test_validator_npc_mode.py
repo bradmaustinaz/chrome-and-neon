@@ -26,6 +26,15 @@ def test_system_prompt_contains_npc_mode_paragraph() -> None:
     assert "speaker_mode" in VALIDATOR_SYSTEM_PROMPT.lower() or "npc" in VALIDATOR_SYSTEM_PROMPT
 
 
+def test_system_prompt_names_pronoun_and_dossier_drift_as_canon_contradiction() -> None:
+    """M7.5 H: the validator must explicitly call out pronoun mismatches and
+    contradicted NPC canon facts (which now include dossier-derived facts)
+    as canon_contradiction rejections."""
+    p = VALIDATOR_SYSTEM_PROMPT.lower()
+    assert "pronoun" in p
+    assert "dossier" in p or "seeded npc" in p
+
+
 def test_speaker_mode_default_is_dm() -> None:
     req = ValidatorRequest(
         scene_description="An alley.",

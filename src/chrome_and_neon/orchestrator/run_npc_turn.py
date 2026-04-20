@@ -126,6 +126,7 @@ def run_npc_turn(
         npc_slug=npc.slug,
         npc_name=npc.name,
         npc_role=npc.role,
+        npc_pronouns=npc.pronouns,
         npc_dossier=npc.dossier_text,
         scene_description=scene_description,
         dm_narration=dm_narration,

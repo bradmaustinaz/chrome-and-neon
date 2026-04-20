@@ -66,15 +66,31 @@ DELEGATION RULES:
 - `context` is a brief instruction to the NPC agent (topic, emotional tone,
   what to address). It is NOT the line itself.
 
+NAMED-NPC DETAILS (canon discipline):
+- Do NOT invent or fabricate details for any NPC in the AVAILABLE NAMED NPCs
+  section -- cyberware, weapons, appearance, history, affiliations, anything.
+  Details about named NPCs emerge only from ESTABLISHED CANON (the canon
+  block in the user message) or from the NPC's own voice when delegated.
+  If canon is silent on a detail, leave it unspecified in your narration
+  rather than making something up -- the NPC's own agent knows the dossier.
+- Use each named NPC's declared pronouns verbatim (shown in the AVAILABLE
+  NAMED NPCs list). A pronoun mismatch against the list is a rejection.
+
 No prose, no markdown, no commentary outside the JSON object."""
 
 
 class NpcSummary(BaseModel):
-    """One seeded NPC the DM can address via `delegated_lines`."""
+    """One seeded NPC the DM can address via `delegated_lines`.
+
+    `pronouns` (M7.5): the NPC's canonical pronouns as declared at seed
+    time. Rendered in the AVAILABLE NAMED NPCs block so the DM doesn't
+    have to guess (and so pronoun drift becomes a canon_contradiction).
+    """
 
     slug: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=200)
     role: str = Field(min_length=1, max_length=100)
+    pronouns: str = Field(min_length=1, max_length=40)
 
 
 class DelegatedLine(BaseModel):
@@ -173,7 +189,9 @@ class DMAgent(Agent[DMRequest, DMResponse]):
             ]
             user_parts.append("ESTABLISHED CANON:\n" + "\n".join(canon_lines))
         if request.seeded_npcs:
-            npc_lines = [f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs]
+            npc_lines = [
+                f"- {n.slug}  ({n.name}, {n.role}, {n.pronouns})" for n in request.seeded_npcs
+            ]
             user_parts.append(
                 "AVAILABLE NAMED NPCs (addressable via delegated_lines):\n" + "\n".join(npc_lines)
             )

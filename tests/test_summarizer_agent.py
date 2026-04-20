@@ -186,8 +186,8 @@ def test_build_messages_renders_seeded_npcs_block() -> None:
     req = req.model_copy(
         update={
             "seeded_npcs": [
-                NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer"),
-                NpcSummary(slug="rex", name="Rex Chen", role="solo"),
+                NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer", pronouns="she/her"),
+                NpcSummary(slug="rex", name="Rex Chen", role="solo", pronouns="he/him"),
             ]
         }
     )

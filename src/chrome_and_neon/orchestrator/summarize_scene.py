@@ -126,7 +126,10 @@ def maybe_summarize_scene(
     # seeded set is dropped below.
     seeded_npc_rows = list_npcs(engine)
     seeded_slug_set = {n.slug for n in seeded_npc_rows}
-    seeded_summaries = [NpcSummary(slug=n.slug, name=n.name, role=n.role) for n in seeded_npc_rows]
+    seeded_summaries = [
+        NpcSummary(slug=n.slug, name=n.name, role=n.role, pronouns=n.pronouns)
+        for n in seeded_npc_rows
+    ]
 
     request = SummarizerRequest(
         scene_description=scene_description,

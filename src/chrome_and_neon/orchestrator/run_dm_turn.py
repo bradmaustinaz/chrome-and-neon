@@ -41,6 +41,7 @@ from chrome_and_neon.agents.validator import (
     ValidatorRequest,
     ValidatorResponse,
 )
+from chrome_and_neon.memory import semantic as memory_semantic
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.memory.store import CampaignMemoryStore
 from chrome_and_neon.openrouter import ChatMessage
@@ -246,10 +247,40 @@ def run_dm_turn(
             request = request.model_copy(
                 update={
                     "seeded_npcs": [
-                        NpcSummary(slug=n.slug, name=n.name, role=n.role) for n in seeded_npc_rows
+                        NpcSummary(
+                            slug=n.slug,
+                            name=n.name,
+                            role=n.role,
+                            pronouns=n.pronouns,
+                        )
+                        for n in seeded_npc_rows
                     ]
                 }
             )
+            # M7.5 G: pull ALL semantic facts about seeded NPCs (by exact
+            # subject match, not vector similarity) and union them into
+            # canon_ctx. This is the always-on canon path for dossier
+            # facts -- they must appear whether or not the scene text's
+            # similarity search happens to surface them.
+            if memory_store is not None:
+                subject_names = [n.name for n in seeded_npc_rows]
+                subject_facts = memory_semantic.query_by_subjects(subject_names, store=memory_store)
+                # Dedupe by chroma_id against any similarity hits already
+                # in canon_ctx (which came from memory_query).
+                existing_ids = {c.chroma_id for c in canon_ctx}
+                canon_ctx = list(canon_ctx) + [
+                    f for f in subject_facts if f.chroma_id not in existing_ids
+                ]
+                # The DM also wants these in its memory_context so it can
+                # respect them when narrating. Merge (not replace) with
+                # whatever memory_query already put there.
+                existing_dm_ids = {c.chroma_id for c in request.memory_context}
+                request = request.model_copy(
+                    update={
+                        "memory_context": list(request.memory_context)
+                        + [f for f in subject_facts if f.chroma_id not in existing_dm_ids]
+                    }
+                )
 
     # Build history AFTER the memory-context injection -- the system +
     # user messages need to include the canon block on attempt 1.

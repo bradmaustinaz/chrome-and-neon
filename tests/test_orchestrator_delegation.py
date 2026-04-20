@@ -93,6 +93,7 @@ def _factory_from_scripts(scripts: dict[str, list[str]]):
                 npc_slug=npc.slug,
                 npc_name=npc.name,
                 npc_role=npc.role,
+                npc_pronouns=npc.pronouns,
                 npc_dossier=npc.dossier_text,
                 scene_description="(placeholder)",
                 dm_narration="(placeholder)",
@@ -369,6 +370,99 @@ def test_unseeded_slug_triggers_dm_retry(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Summarizer ordering: runs AFTER last NPC turn
 # ---------------------------------------------------------------------------
+
+
+def test_dossier_facts_always_flow_into_validator_canon_for_seeded_npcs(
+    tmp_path: Path,
+) -> None:
+    """M7.5 G: when the DM turn has seeded NPCs, their dossier facts (written
+    to semantic memory at seed time) MUST appear in the validator's
+    canon_context regardless of whether the scene-description seed-text
+    triggers vector retrieval. This is the always-on canon path that closes
+    the dossier-drift gap.
+    """
+    from datetime import UTC, datetime
+
+    from chrome_and_neon.agents.validator import ValidatorRequest
+    from chrome_and_neon.memory import semantic as mem_semantic
+    from chrome_and_neon.rag.embedder import StubEmbedder
+
+    engine, store, _embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        # Seed an NPC and write one dossier fact to semantic canon
+        # (simulating what seed-npc would do at M7.5 D).
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya Luxembourg",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        )
+        real_embedder = StubEmbedder(dim=16)
+        mem_semantic.write_fact(
+            engine=engine,
+            store=store,
+            embedder=real_embedder,
+            campaign_slug=SLUG,
+            source_scene_id=None,
+            source_turn_id=None,
+            subject="Maya Luxembourg",
+            fact_category="npc",
+            fact_text="Maya Luxembourg has a Militech cyberarm on her left side.",
+            created_at=datetime.now(UTC),
+        )
+
+        # DM narrates a scene whose text has nothing to do with cyberware
+        # (so vector-similarity retrieval wouldn't surface the fact).
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "You walk along a river of synthetic neon.",
+                    delegated_lines=[{"npc_slug": "maya", "context": "Maya greets."}],
+                )
+            ]
+        )
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+
+        # Spy on the validator's canon_context.
+        captured: list[ValidatorRequest] = []
+        original_invoke = validator.invoke
+
+        def spy(req: ValidatorRequest) -> object:
+            captured.append(req)
+            return original_invoke(req)
+
+        validator.invoke = spy  # type: ignore[method-assign]
+
+        factory = _factory_from_scripts({"maya": [_npc_json('"Hi."')]})
+        run_dm_turn(
+            request=DMRequest(scene_description="A river of neon."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=real_embedder,
+            npc_agent_factory=factory,
+        )
+
+        # The DM turn's validator call is the first capture. Its canon_context
+        # must include the cyberarm fact even though the scene text never
+        # mentions cyberware.
+        assert len(captured) >= 1
+        dm_canon_texts = {c.text for c in captured[0].canon_context}
+        assert any("Militech cyberarm" in t for t in dm_canon_texts), (
+            f"Expected Maya's cyberarm fact in DM validator canon_context; got: {dm_canon_texts!r}"
+        )
+    finally:
+        engine.dispose()
 
 
 def test_summarizer_only_runs_after_last_npc_turn(

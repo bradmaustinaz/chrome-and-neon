@@ -61,6 +61,7 @@ def _maya_req() -> NPCRequest:
         npc_slug="maya",
         npc_name="Maya Luxembourg",
         npc_role="fixer",
+        npc_pronouns="she/her",
         npc_dossier="Runs a shop out of The Afterlife.",
         scene_description="(placeholder)",
         dm_narration="(placeholder)",

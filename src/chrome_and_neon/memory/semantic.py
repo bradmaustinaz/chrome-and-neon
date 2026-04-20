@@ -237,8 +237,12 @@ def _maybe_scene_id(v: object) -> int | None:
     """Map the -1 sentinel (or missing) to None; else coerce to int."""
     if v is None:
         return None
-    try:
-        iv = int(v)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return None
-    return None if iv == -1 else iv
+    if isinstance(v, int):
+        return None if v == -1 else v
+    if isinstance(v, str):
+        try:
+            iv = int(v)
+        except ValueError:
+            return None
+        return None if iv == -1 else iv
+    return None
