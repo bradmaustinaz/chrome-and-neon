@@ -341,15 +341,26 @@ class TestQueryBySubjects:
                 "Maya Chen uses she/her pronouns.",
             ):
                 semantic.write_fact(
-                    engine=engine, store=store, embedder=embedder,
-                    campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                    subject="Maya Chen", fact_category="npc",
-                    fact_text=text, created_at=_fixed_ts(),
+                    engine=engine,
+                    store=store,
+                    embedder=embedder,
+                    campaign_slug=SLUG,
+                    source_scene_id=1,
+                    source_turn_id=None,
+                    subject="Maya Chen",
+                    fact_category="npc",
+                    fact_text=text,
+                    created_at=_fixed_ts(),
                 )
             semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                subject="Kai Rho", fact_category="npc",
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=1,
+                source_turn_id=None,
+                subject="Kai Rho",
+                fact_category="npc",
                 fact_text="Kai Rho is 17 and lives in the Watson stacks.",
                 created_at=_fixed_ts(),
             )
@@ -366,22 +377,40 @@ class TestQueryBySubjects:
         engine, store, embedder = self._seed(tmp_path)
         try:
             semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                subject="Maya Chen", fact_category="npc",
-                fact_text="Maya fact.", created_at=_fixed_ts(),
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=1,
+                source_turn_id=None,
+                subject="Maya Chen",
+                fact_category="npc",
+                fact_text="Maya fact.",
+                created_at=_fixed_ts(),
             )
             semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                subject="Kai Rho", fact_category="npc",
-                fact_text="Kai fact.", created_at=_fixed_ts(),
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=1,
+                source_turn_id=None,
+                subject="Kai Rho",
+                fact_category="npc",
+                fact_text="Kai fact.",
+                created_at=_fixed_ts(),
             )
             semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                subject="Night City", fact_category="location",
-                fact_text="NC fact.", created_at=_fixed_ts(),
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=1,
+                source_turn_id=None,
+                subject="Night City",
+                fact_category="location",
+                fact_text="NC fact.",
+                created_at=_fixed_ts(),
             )
             cites = semantic.query_by_subjects(["Maya Chen", "Kai Rho"], store=store)
             texts = {c.text for c in cites}
@@ -390,7 +419,7 @@ class TestQueryBySubjects:
             engine.dispose()
 
     def test_returns_empty_for_unseeded_subjects(self, tmp_path: Path) -> None:
-        engine, store, embedder = self._seed(tmp_path)
+        engine, store, _embedder = self._seed(tmp_path)
         try:
             cites = semantic.query_by_subjects(["Nobody"], store=store)
             assert cites == []
@@ -408,20 +437,34 @@ class TestQueryBySubjects:
         engine, store, embedder = self._seed(tmp_path)
         try:
             old_id = semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
-                subject="Maya Chen", fact_category="npc",
-                fact_text="Maya lives in Heywood.", created_at=_fixed_ts(),
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=1,
+                source_turn_id=None,
+                subject="Maya Chen",
+                fact_category="npc",
+                fact_text="Maya lives in Heywood.",
+                created_at=_fixed_ts(),
             )
             new_id = semantic.write_fact(
-                engine=engine, store=store, embedder=embedder,
-                campaign_slug=SLUG, source_scene_id=2, source_turn_id=None,
-                subject="Maya Chen", fact_category="npc",
-                fact_text="Maya lives in Watson.", created_at=_fixed_ts(),
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=SLUG,
+                source_scene_id=2,
+                source_turn_id=None,
+                subject="Maya Chen",
+                fact_category="npc",
+                fact_text="Maya lives in Watson.",
+                created_at=_fixed_ts(),
             )
             semantic.supersede_fact(
-                engine=engine, store=store,
-                old_chroma_id=old_id, new_chroma_id=new_id,
+                engine=engine,
+                store=store,
+                old_chroma_id=old_id,
+                new_chroma_id=new_id,
             )
             cites = semantic.query_by_subjects(["Maya Chen"], store=store)
             assert len(cites) == 1

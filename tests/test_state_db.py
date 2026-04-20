@@ -368,9 +368,7 @@ class TestInitDbM7_5Migrations:
         assert "pronouns" in self._npc_columns(engine)
         engine.dispose()
 
-    def test_fresh_and_migrated_pronouns_have_same_column_type(
-        self, tmp_path: Path
-    ) -> None:
+    def test_fresh_and_migrated_pronouns_have_same_column_type(self, tmp_path: Path) -> None:
         fresh = open_engine(tmp_path, "fresh-camp")
         init_db(fresh)
         fresh_type = self._column_type(fresh, "npc", "pronouns")

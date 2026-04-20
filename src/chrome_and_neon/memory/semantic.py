@@ -36,7 +36,7 @@ def write_fact(
     store: CampaignMemoryStore,
     embedder: Embedder,
     campaign_slug: str,
-    source_scene_id: int,
+    source_scene_id: int | None,
     source_turn_id: int | None,
     subject: str,
     fact_category: FactCategory,
@@ -50,6 +50,12 @@ def write_fact(
     upsert-on-same-id semantics. If the SQLite mirror already has the
     row (e.g. replay after a prior Chroma failure), we swallow
     `IntegrityError` and refresh the Chroma vector.
+
+    `source_scene_id` is optional: summarizer-emitted facts carry the
+    originating scene id, but dossier-extracted facts (M7.5) have no
+    source scene -- they predate any play. `None` is stored as the -1
+    sentinel in Chroma metadata to match the rest of this file's
+    int-in-metadata convention; readers map -1 back to None.
     """
     # Hash the fact_text so two facts about the same subject but with
     # different wording get different ids (avoids collisions when the
@@ -89,7 +95,7 @@ def write_fact(
         "campaign_slug": campaign_slug,
         "created_at_iso": created_at.isoformat(),
         "embedding_model": embedder_model_name(embedder),
-        "source_scene_id": source_scene_id,
+        "source_scene_id": source_scene_id if source_scene_id is not None else -1,
         "source_turn_id": source_turn_id if source_turn_id is not None else -1,
         "fact_category": fact_category,
         "subject": subject,
@@ -195,9 +201,7 @@ def query_by_subjects(
         return []
     # Chroma requires $in for a multi-value metadata match.
     where: dict[str, object] = (
-        {"subject": subjects[0]}
-        if len(subjects) == 1
-        else {"subject": {"$in": list(subjects)}}
+        {"subject": subjects[0]} if len(subjects) == 1 else {"subject": {"$in": list(subjects)}}
     )
     raw = store._semantic.get(
         where=where,

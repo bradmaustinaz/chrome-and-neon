@@ -97,12 +97,14 @@ def init_db(engine: Engine) -> None:
         # Existing pre-M7.5 NPC rows, if any, will read back with pronouns=None;
         # the application layer treats those as "unknown, needs backfill".
         npc_table_exists = bool(
-            list(conn.execute(text("SELECT name FROM sqlite_master WHERE type='table' AND name='npc'")))
+            list(
+                conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='npc'")
+                )
+            )
         )
         if npc_table_exists:
-            npc_columns = {
-                row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))
-            }
+            npc_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
             if "pronouns" not in npc_columns:
                 conn.execute(text("ALTER TABLE npc ADD COLUMN pronouns VARCHAR(40)"))
 

@@ -47,7 +47,7 @@ def test_load_models_config_from_project_toml() -> None:
     """The shipped config/models.toml loads cleanly and has all required roles."""
     root = Path(__file__).resolve().parents[1]
     cfg = load_models_config(root / "config" / "models.toml")
-    for role in ("dm", "npc", "validator", "summarizer", "embedder"):
+    for role in ("dm", "npc", "validator", "summarizer", "dossier_extractor", "embedder"):
         assert getattr(cfg, role) is not None
     # Validator must be low-temperature for determinism (project decision, Core CLAUDE.md).
     assert cfg.validator.temperature == 0.0
@@ -143,6 +143,8 @@ def test_settings_load_accepts_custom_paths(tmp_path: Path) -> None:
                 "temperature = 0.0",
                 "[roles.summarizer]",
                 'model = "custom/s"',
+                "[roles.dossier_extractor]",
+                'model = "custom/d"',
                 "[roles.embedder]",
                 'base_url = "http://localhost:11434/v1"',
                 'model = "custom/e"',

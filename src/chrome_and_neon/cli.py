@@ -323,8 +323,26 @@ def seed_npc_cmd(
         None, "--campaign", help="Campaign slug; defaults to the active campaign."
     ),
 ) -> None:
-    """Create a named NPC the DM can delegate dialog to."""
+    """Create a named NPC the DM can delegate dialog to.
+
+    Extracts canonical facts from the dossier at seed time (one Sonnet call
+    per NPC) and writes them to semantic memory under the NPC's display name.
+    From that moment, validator + DM + NPC agents all treat those facts as
+    campaign canon -- DM can't invent a "Kiroshi cyberarm" if the dossier
+    says Militech, summarizer can't launder drift back into canon.
+    """
+    from datetime import UTC, datetime
+
+    from chrome_and_neon.agents.dossier_extractor import (
+        DossierExtractorAgent,
+        DossierExtractorProtocolError,
+        DossierExtractRequest,
+    )
     from chrome_and_neon.config import Settings
+    from chrome_and_neon.memory import semantic as memory_semantic
+    from chrome_and_neon.memory.store import CampaignMemoryStore
+    from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
     from chrome_and_neon.state.db import open_engine
     from chrome_and_neon.state.repo import create_npc
 
@@ -355,6 +373,39 @@ def seed_npc_cmd(
 
     data_dir = settings.env.chrome_neon_data_dir
     campaign_slug = _resolve_campaign_slug(settings, campaign)
+
+    # 1. Extract dossier facts BEFORE writing the NPC row. If extraction
+    # fails, no NPC row exists and the user can retry cleanly after fixing
+    # the underlying issue (usually network / API key).
+    ext_cfg = settings.models.dossier_extractor
+    client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
+    extractor = DossierExtractorAgent(
+        chat_fn=with_transient_retries(client.chat),
+        model=ext_cfg.model,
+        temperature=ext_cfg.temperature,
+        max_tokens=ext_cfg.max_tokens,
+    )
+    try:
+        extract_response = extractor.invoke(
+            DossierExtractRequest(
+                npc_slug=slug,
+                npc_name=name,
+                npc_role=role,
+                pronouns=pronouns,
+                dossier_text=dossier_text,
+            )
+        )
+    except DossierExtractorProtocolError as exc:
+        typer.secho(
+            f"[dossier extractor protocol error] {exc}. "
+            "The extractor returned malformed JSON -- check model/prompt config. "
+            "NPC was NOT created; re-run seed-npc after resolving.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    # 2. Create the NPC row.
     engine = open_engine(data_dir, campaign_slug)
     try:
         create_npc(
@@ -369,14 +420,49 @@ def seed_npc_cmd(
         )
     except ValueError as exc:  # bad slug regex
         typer.secho(f"Invalid NPC: {exc}", fg=typer.colors.RED, err=True)
+        engine.dispose()
         sys.exit(1)
     except Exception as exc:  # IntegrityError (duplicate slug) etc.
         typer.secho(f"Failed to create NPC {slug!r}: {exc}", fg=typer.colors.RED, err=True)
+        engine.dispose()
         sys.exit(1)
+
+    # 3. Write extracted facts to semantic memory. This is where a late
+    # failure is possible -- the row exists but canon may be partial.
+    # write_fact has deterministic chroma_ids, so re-running seed-npc
+    # after fixing whatever broke is safe (duplicate-slug is the only
+    # new failure, and that's a recoverable state).
+    try:
+        emb_cfg = settings.models.embedder
+        embedder = OllamaEmbedder(
+            base_url=emb_cfg.base_url,
+            model=emb_cfg.model,
+            dim=emb_cfg.dim,
+            batch_size=emb_cfg.batch_size,
+            api_key=emb_cfg.api_key,
+        )
+        store = CampaignMemoryStore.open(data_dir, campaign_slug)
+        now = datetime.now(UTC)
+        for fact in extract_response.facts:
+            memory_semantic.write_fact(
+                engine=engine,
+                store=store,
+                embedder=embedder,
+                campaign_slug=campaign_slug,
+                source_scene_id=None,  # dossier facts have no origin scene
+                source_turn_id=None,
+                subject=fact.subject,
+                fact_category=fact.fact_category,
+                fact_text=fact.fact_text,
+                created_at=now,
+            )
     finally:
         engine.dispose()
 
-    typer.echo(f"Created NPC {slug!r} ({name}, {role}).")
+    typer.echo(
+        f"Created NPC {slug!r} ({name}, {role}, {pronouns}) "
+        f"with {len(extract_response.facts)} canon fact(s)."
+    )
 
 
 @app.command("list-npcs")

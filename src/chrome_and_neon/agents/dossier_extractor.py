@@ -70,7 +70,8 @@ class DossierExtractorProtocolError(AgentError):
     """
 
 
-DOSSIER_EXTRACTOR_SYSTEM_PROMPT = """You are the dossier extractor for a single-player Cyberpunk RED game.
+DOSSIER_EXTRACTOR_SYSTEM_PROMPT = """You are the dossier extractor for a \
+single-player Cyberpunk RED game.
 
 You receive one NPC's dossier prose plus structured metadata (name, role,
 pronouns) and produce a list of typed canonical facts that will be written
@@ -155,20 +156,15 @@ class DossierExtractorAgent(Agent[DossierExtractRequest, DossierExtractResponse]
             ChatMessage(role="user", content=user),
         ]
 
-    def parse_response(
-        self, text: str, request: DossierExtractRequest
-    ) -> DossierExtractResponse:
+    def parse_response(self, text: str, request: DossierExtractRequest) -> DossierExtractResponse:
         stripped = strip_json_fences(text)
         if not stripped:
-            raise DossierExtractorProtocolError(
-                "Dossier extractor returned an empty completion."
-            )
+            raise DossierExtractorProtocolError("Dossier extractor returned an empty completion.")
         try:
             return DossierExtractResponse.model_validate_json(stripped)
         except ValidationError as exc:
             raise DossierExtractorProtocolError(
-                f"Dossier extractor returned JSON that did not match "
-                f"DossierExtractResponse: {exc}"
+                f"Dossier extractor returned JSON that did not match DossierExtractResponse: {exc}"
             ) from exc
         except ValueError as exc:
             raise DossierExtractorProtocolError(

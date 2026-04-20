@@ -95,6 +95,7 @@ class ModelsConfig(BaseModel):
     npc: RoleModel
     validator: RoleModel
     summarizer: RoleModel
+    dossier_extractor: RoleModel
     embedder: EmbedderConfig
 
 

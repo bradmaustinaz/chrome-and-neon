@@ -167,9 +167,30 @@ def test_list_npcs_sorted_by_slug(tmp_path: Path) -> None:
     create_campaign(tmp_path, name="Neon Dreams")
     engine = open_engine(tmp_path, "neon-dreams")
     try:
-        create_npc(engine, slug="rex", name="Rex", role="solo", pronouns="he/him", dossier_text="x")
-        create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
-        create_npc(engine, slug="anna", name="Anna", role="netrunner", pronouns="they/them", dossier_text="x")
+        create_npc(
+            engine,
+            slug="rex",
+            name="Rex",
+            role="solo",
+            pronouns="he/him",
+            dossier_text="x",
+        )
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        )
+        create_npc(
+            engine,
+            slug="anna",
+            name="Anna",
+            role="netrunner",
+            pronouns="they/them",
+            dossier_text="x",
+        )
 
         npcs = list_npcs(engine)
         assert [n.slug for n in npcs] == ["anna", "maya", "rex"]

@@ -26,6 +26,14 @@ model = "anthropic/claude-sonnet-4.6"
 temperature = 0.3
 max_tokens = 2048
 
+[roles.dossier_extractor]
+# Runs once at seed-npc time. Deterministic canonical-fact extraction from
+# NPC dossier prose -- temperature must stay at 0 so the output is stable
+# (re-running seed-npc produces the same chroma_ids and writes are idempotent).
+model = "anthropic/claude-sonnet-4.6"
+temperature = 0.0
+max_tokens = 2048
+
 [roles.embedder]
 # Used for RAG chunk embeddings (M4) + memory embeddings (M6).
 # Points at a local Ollama instance via its OpenAI-compatible endpoint.

@@ -547,7 +547,14 @@ class TestSupersedesTranslation:
 
         engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
         try:
-            create_npc(engine, slug="maya", name="Maya Luxembourg", role="fixer", pronouns="she/her", dossier_text="x")
+            create_npc(
+                engine,
+                slug="maya",
+                name="Maya Luxembourg",
+                role="fixer",
+                pronouns="she/her",
+                dossier_text="x",
+            )
             _seed_turn(
                 engine,
                 scene_id=scene_id,
@@ -587,7 +594,14 @@ class TestSupersedesTranslation:
 
         engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
         try:
-            create_npc(engine, slug="maya", name="Maya", role="fixer", pronouns="she/her", dossier_text="x")
+            create_npc(
+                engine,
+                slug="maya",
+                name="Maya",
+                role="fixer",
+                pronouns="she/her",
+                dossier_text="x",
+            )
             _seed_turn(
                 engine,
                 scene_id=scene_id,
