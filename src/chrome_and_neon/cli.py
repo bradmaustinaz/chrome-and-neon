@@ -23,6 +23,10 @@ app = typer.Typer(
     no_args_is_help=False,
 )
 
+# Exposed at module scope so tests can monkeypatch before calling narrate.
+# Set to the real RAG closure on first narrate call; tests pre-patch with raising=False.
+_rag_query_fn = None
+
 
 @app.callback(invoke_without_command=True)
 def default(ctx: typer.Context) -> None:
@@ -227,16 +231,20 @@ def narrate(
         None, "--campaign", help="Campaign slug; defaults to the active campaign."
     ),
 ) -> None:
-    """Run one DM narration turn and persist it as a Turn in the active scene.
-
-    Needs `OPENROUTER_API_KEY` in `.env`. Uses the DM role config in
-    `config/models.toml`.
-    """
+    """Run one DM narration turn through the validator + retry loop, persist on pass."""
     from chrome_and_neon.agents.dm import DMAgent, DMRequest
+    from chrome_and_neon.agents.validator import ValidatorAgent, ValidatorProtocolError
     from chrome_and_neon.config import Settings
-    from chrome_and_neon.openrouter import OpenRouterClient
+    from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
+    from chrome_and_neon.orchestrator import (
+        ValidatorExhaustedError,
+        run_dm_turn,
+    )
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.rag.query import query as rag_query_impl
+    from chrome_and_neon.rag.store import RulebookStore
     from chrome_and_neon.state.db import get_active_slug, open_engine
-    from chrome_and_neon.state.repo import ensure_open_session_and_scene, record_turn
+    from chrome_and_neon.state.repo import ensure_open_session_and_scene
 
     try:
         settings = Settings.load()
@@ -263,39 +271,84 @@ def narrate(
 
     client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
     dm_cfg = settings.models.dm
+    val_cfg = settings.models.validator
 
-    # Capture the underlying ChatResponse so we can persist token counts etc.
-    last_response: dict[str, object] = {}
+    dm_chat = with_transient_retries(client.chat)
+    val_chat = with_transient_retries(client.chat)
 
-    def _capturing_chat(**kwargs):  # type: ignore[no-untyped-def]
-        resp = client.chat(**kwargs)
-        last_response["resp"] = resp
-        return resp
-
-    agent = DMAgent(
-        chat_fn=_capturing_chat,
+    dm_agent = DMAgent(
+        chat_fn=dm_chat,
         model=dm_cfg.model,
         temperature=dm_cfg.temperature,
         max_tokens=dm_cfg.max_tokens,
     )
+    validator_agent = ValidatorAgent(
+        chat_fn=val_chat,
+        model=val_cfg.model,
+        temperature=val_cfg.temperature,
+        max_tokens=val_cfg.max_tokens,
+    )
 
-    result = agent.invoke(DMRequest(scene_description=scene, player_input=player))
-    chat_response = last_response["resp"]
-    assert chat_response is not None  # control flow guarantees this
+    # Expose the RAG query closure at module scope so tests can monkeypatch it.
+    # Only build and set the real closure if it hasn't been pre-patched by a test.
+    if globals()["_rag_query_fn"] is None:
+        emb_cfg = settings.models.embedder
+        embedder = OllamaEmbedder(
+            base_url=emb_cfg.base_url,
+            model=emb_cfg.model,
+            dim=emb_cfg.dim,
+            batch_size=emb_cfg.batch_size,
+            api_key=emb_cfg.api_key,
+        )
+        store = RulebookStore.open(data_dir)
+
+        def _real_rag_query_fn(text: str, *, chunk_types: list[str], top_k: int) -> list:
+            return rag_query_impl(
+                text,
+                chunk_types=chunk_types,
+                top_k=top_k,
+                book=None,
+                embedder=embedder,
+                store=store,
+            )
+
+        globals()["_rag_query_fn"] = _real_rag_query_fn
+
+    rag_fn = globals()["_rag_query_fn"]
 
     engine = open_engine(data_dir, slug)
     try:
         _, scene_id = ensure_open_session_and_scene(engine)
-        record_turn(
-            engine,
-            scene_id=scene_id,
-            player_input=player,
-            narration=result.narration,
-            model=chat_response.model,  # type: ignore[attr-defined]
-            prompt_tokens=chat_response.prompt_tokens,  # type: ignore[attr-defined]
-            completion_tokens=chat_response.completion_tokens,  # type: ignore[attr-defined]
-            finish_reason=chat_response.finish_reason,  # type: ignore[attr-defined]
-        )
+        try:
+            result = run_dm_turn(
+                request=DMRequest(scene_description=scene, player_input=player),
+                dm_agent=dm_agent,
+                validator_agent=validator_agent,
+                rag_query=rag_fn,
+                engine=engine,
+                scene_id=scene_id,
+                max_retries=settings.campaign.validator.max_retries,
+            )
+        except ValidatorExhaustedError as exc:
+            cite = ""
+            if exc.last_fail.citation is not None:
+                c = exc.last_fail.citation
+                cite = f" [{c.book} p. {c.page} §{c.section}]"
+            typer.secho(
+                f"[validator exhausted after {exc.attempt_count} attempts] "
+                f"{exc.last_fail.category}: {exc.last_fail.reason}{cite}",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            sys.exit(1)
+        except ValidatorProtocolError as exc:
+            typer.secho(
+                f"[validator protocol error] {exc}. "
+                "The validator returned malformed JSON - check model/prompt config.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            sys.exit(1)
     finally:
         engine.dispose()
 
