@@ -215,3 +215,94 @@ class TestInitDbM6Migrations:
         legacy.dispose()
 
         assert fresh_type == migrated_type
+
+
+class TestInitDbM7Migrations:
+    """init_db must seed M7 schema additions (npc table + turn.speaker_npc_slug).
+
+    Critical case: an M6-era DB that already has a `turn` table without
+    `speaker_npc_slug` — `create_all` won't backfill the column.
+    """
+
+    def _turn_columns(self, engine: Engine) -> set[str]:
+        with engine.connect() as conn:
+            return {row[1] for row in conn.execute(text("PRAGMA table_info(turn)"))}
+
+    @staticmethod
+    def _column_type(engine: Engine, table: str, column: str) -> str:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+        for _cid, name, type_, _notnull, _dflt, _pk in rows:
+            if name == column:
+                return str(type_)
+        raise AssertionError(f"column {column!r} not found on table {table!r}")
+
+    def test_init_db_creates_npc_table(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
+            ).all()
+        assert "npc" in {row[0] for row in rows}
+        engine.dispose()
+
+    def test_init_db_creates_turn_speaker_npc_slug_on_fresh_db(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        assert "speaker_npc_slug" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_adds_speaker_npc_slug_to_existing_m6_db(self, tmp_path: Path) -> None:
+        """Simulate an M6-era `turn` table (has summarized_at but no
+        speaker_npc_slug) and confirm the migration backfills the column."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn ("
+                    "id INTEGER PRIMARY KEY, "
+                    "scene_id INTEGER, "
+                    "ordinal INTEGER, "
+                    "narration TEXT, "
+                    "summarized_at DATETIME"
+                    ")"
+                )
+            )
+        assert "speaker_npc_slug" not in self._turn_columns(engine)
+
+        init_db(engine)
+
+        assert "speaker_npc_slug" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_speaker_npc_slug(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        # Second call must NOT attempt to re-add the column (duplicate column
+        # name on SQLite would raise).
+        init_db(engine)
+        assert "speaker_npc_slug" in self._turn_columns(engine)
+        engine.dispose()
+
+    def test_fresh_and_migrated_speaker_npc_slug_have_same_column_type(
+        self, tmp_path: Path
+    ) -> None:
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "turn", "speaker_npc_slug")
+        fresh.dispose()
+
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn (id INTEGER PRIMARY KEY, scene_id INTEGER, "
+                    "ordinal INTEGER, narration TEXT, summarized_at DATETIME)"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "turn", "speaker_npc_slug")
+        legacy.dispose()
+
+        assert fresh_type == migrated_type

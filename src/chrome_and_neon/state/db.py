@@ -80,6 +80,13 @@ def init_db(engine: Engine) -> None:
         if "summarized_at" not in turn_columns:
             conn.execute(text("ALTER TABLE turn ADD COLUMN summarized_at DATETIME"))
 
+        # M7 A2: backfill `turn.speaker_npc_slug` on DBs created before M7. Use
+        # VARCHAR(100) to match what `create_all` emits for `str | None =
+        # Field(default=None, max_length=100)` on SQLite (confirmed by the
+        # fresh-vs-migrated column-type parity test).
+        if "speaker_npc_slug" not in turn_columns:
+            conn.execute(text("ALTER TABLE turn ADD COLUMN speaker_npc_slug VARCHAR(100)"))
+
 
 def _active_pointer_path(data_dir: Path) -> Path:
     return data_dir / "campaigns" / ".active"
