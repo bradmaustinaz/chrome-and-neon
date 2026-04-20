@@ -121,10 +121,19 @@ def _format_rejection(fail: Fail) -> str:
     if fail.citation is not None:
         c = fail.citation
         parts.append(f"Cited rule: [{c.book} p. {c.page} \u00a7{c.section}] {c.text}")
-    parts.append(
-        "Rewrite the narration, correcting this specifically. "
-        "Do not resolve checks; describe what is and let the engine resolve mechanics."
-    )
+    if fail.category == RejectionCategory.CANON_CONTRADICTION:
+        # The validator's prompt instructs it to quote the contradicted canon
+        # inside `fail.reason` verbatim, so the reason line above already
+        # carries the canon text. The directive tells the DM to respect it.
+        parts.append(
+            "Rewrite the narration to be consistent with the quoted canon. "
+            "Do not resolve checks; describe what is."
+        )
+    else:
+        parts.append(
+            "Rewrite the narration, correcting this specifically. "
+            "Do not resolve checks; describe what is and let the engine resolve mechanics."
+        )
     return " ".join(parts)
 
 
