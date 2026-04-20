@@ -20,6 +20,7 @@ class _FakeChat:
         messages: list[ChatMessage],
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, object] | None = None,
     ) -> ChatResponse:
         return ChatResponse(content=self.content, model=model)
 
