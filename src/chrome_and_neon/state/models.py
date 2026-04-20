@@ -20,6 +20,7 @@ from sqlmodel import Field, SQLModel
 
 __all__ = [
     "Campaign",
+    "MemoryRecord",
     "Scene",
     "Session",
     "Turn",
@@ -102,6 +103,7 @@ class Turn(SQLModel, table=True):
     completion_tokens: int = Field(default=0, ge=0)
     finish_reason: str | None = Field(default=None, max_length=50)
     created_at: datetime = Field(default_factory=utcnow)
+    summarized_at: datetime | None = Field(default=None, index=True)
 
 
 class ValidationAttempt(SQLModel, table=True):
@@ -129,4 +131,42 @@ class ValidationAttempt(SQLModel, table=True):
     citation_page: int | None = Field(default=None)
     citation_section: str | None = Field(default=None, max_length=200)
     validator_model: str = Field(max_length=200)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class MemoryRecord(SQLModel, table=True):
+    """SQLite mirror of a single Chroma memory vector.
+
+    One row per Chroma vector across all three memory stores (episodic,
+    semantic, npc). Chroma is the source of truth for vectors; this table
+    is the relational mirror so we can rebuild a campaign's memory from the
+    DB if Chroma corrupts, query memory by foreign key (e.g. all records
+    summarizing turns in a given session), and audit/inspect without
+    talking to a vector store.
+
+    `chroma_id` is the deterministic sha256-prefix id used as the Chroma
+    vector id; it is unique and indexed for O(log n) lookup. Nullable
+    columns (`subject`, `fact_category`, `observation_kind`, `npc_id`,
+    `session_id`, `scene_id`, `turn_id_first`, `turn_id_last`,
+    `superseded_by_id`) are populated only for the memory_type that uses
+    them — see field comments on the schema in the M6 plan.
+    """
+
+    __tablename__ = "memory_record"
+
+    id: int | None = Field(default=None, primary_key=True)
+    chroma_id: str = Field(unique=True, index=True, max_length=40)
+    memory_type: str = Field(max_length=20)
+    campaign_slug: str = Field(index=True, max_length=100)
+    session_id: int | None = Field(default=None, foreign_key="session.id", index=True)
+    scene_id: int | None = Field(default=None, foreign_key="scene.id", index=True)
+    turn_id_first: int | None = Field(default=None, foreign_key="turn.id")
+    turn_id_last: int | None = Field(default=None, foreign_key="turn.id")
+    subject: str | None = Field(default=None, max_length=200)
+    fact_category: str | None = Field(default=None, max_length=40)
+    observation_kind: str | None = Field(default=None, max_length=40)
+    npc_id: str | None = Field(default=None, index=True, max_length=100)
+    superseded_by_id: str | None = Field(default=None, max_length=40)
+    text: str
+    embedding_model: str = Field(max_length=200)
     created_at: datetime = Field(default_factory=utcnow)

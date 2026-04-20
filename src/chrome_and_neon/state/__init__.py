@@ -11,6 +11,7 @@ from chrome_and_neon.state.db import (
 )
 from chrome_and_neon.state.models import (
     Campaign,
+    MemoryRecord,
     Scene,
     Session,
     Turn,
@@ -33,6 +34,7 @@ __all__ = [
     "Campaign",
     "CampaignExistsError",
     "CampaignInfo",
+    "MemoryRecord",
     "Scene",
     "Session",
     "Turn",
