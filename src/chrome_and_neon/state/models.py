@@ -18,7 +18,15 @@ from pydantic import ConfigDict
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
+NPC_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+"""Slug shape for NPC rows. Enforced at repo.create_npc time, not at model
+instantiation — SQLModel table classes don't run Pydantic @field_validator at
+__init__. Keep this regex in sync with NpcObservationProposal.npc_id's pattern
+(agents/summarizer.py) so summarizer-emitted slugs can later bind to real NPC
+rows."""
+
 __all__ = [
+    "NPC",
     "Campaign",
     "MemoryRecord",
     "Scene",
@@ -104,6 +112,7 @@ class Turn(SQLModel, table=True):
     finish_reason: str | None = Field(default=None, max_length=50)
     created_at: datetime = Field(default_factory=utcnow)
     summarized_at: datetime | None = Field(default=None, index=True)
+    speaker_npc_slug: str | None = Field(default=None, index=True, max_length=100)
 
 
 class ValidationAttempt(SQLModel, table=True):
@@ -131,6 +140,28 @@ class ValidationAttempt(SQLModel, table=True):
     citation_page: int | None = Field(default=None)
     citation_section: str | None = Field(default=None, max_length=200)
     validator_model: str = Field(max_length=200)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class NPC(SQLModel, table=True):
+    """A named NPC the DM can delegate dialogue to.
+
+    Added in M7. The `slug` pattern matches `NpcObservationProposal.npc_id` so
+    summarizer-emitted observations can be bound to a real NPC row when/if the
+    player later seeds one. `model_override` / `temperature_override` let the
+    factory in `agents/npc.py` give a specific NPC a different voice than the
+    `[roles.npc]` defaults in `config/models.toml`.
+    """
+
+    __tablename__ = "npc"
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(unique=True, index=True, max_length=100)
+    name: str = Field(max_length=200)
+    role: str = Field(max_length=100)
+    dossier_text: str
+    model_override: str | None = Field(default=None, max_length=200)
+    temperature_override: float | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
 
 

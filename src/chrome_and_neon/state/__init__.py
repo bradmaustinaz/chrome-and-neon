@@ -10,6 +10,7 @@ from chrome_and_neon.state.db import (
     set_active_slug,
 )
 from chrome_and_neon.state.models import (
+    NPC,
     Campaign,
     MemoryRecord,
     Scene,
@@ -40,6 +41,7 @@ from chrome_and_neon.state.repo import (
 )
 
 __all__ = [
+    "NPC",
     "Campaign",
     "CampaignExistsError",
     "CampaignInfo",
