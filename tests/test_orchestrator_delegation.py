@@ -1,0 +1,420 @@
+"""Tests for run_dm_turn's delegation fan-out to NPC agents (M7 G13)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import Engine
+from sqlmodel import Session as SASession
+from sqlmodel import select
+
+from chrome_and_neon.agents.dm import DMAgent, DMRequest
+from chrome_and_neon.agents.npc import NPCAgent, NPCRequest
+from chrome_and_neon.agents.validator import ValidatorAgent
+from chrome_and_neon.memory.store import CampaignMemoryStore
+from chrome_and_neon.openrouter import ChatMessage, ChatResponse
+from chrome_and_neon.orchestrator import NpcTurnResult, run_dm_turn
+from chrome_and_neon.orchestrator.run_dm_turn import DMTurnResult
+from chrome_and_neon.rag.embedder import StubEmbedder
+from chrome_and_neon.rag.query import Citation
+from chrome_and_neon.state.db import open_engine
+from chrome_and_neon.state.models import NPC, Turn, ValidationAttempt
+from chrome_and_neon.state.repo import (
+    create_campaign,
+    create_npc,
+    ensure_open_session_and_scene,
+)
+
+SLUG = "neon-dreams"
+
+
+def _dm_json(
+    narration: str, delegated_lines: list[dict[str, str]] | None = None
+) -> str:
+    return json.dumps(
+        {"narration": narration, "delegated_lines": delegated_lines or []}
+    )
+
+
+def _npc_json(dialog: str, self_observation: str | None = None) -> str:
+    return json.dumps(
+        {
+            "dialog": dialog,
+            "stage_direction": None,
+            "self_observation": self_observation,
+        }
+    )
+
+
+class _ScriptedChat:
+    def __init__(self, contents: list[str]) -> None:
+        self.contents = list(contents)
+        self.messages_seen: list[list[ChatMessage]] = []
+
+    def __call__(
+        self,
+        *,
+        model: str,
+        messages: list[ChatMessage],
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        response_format: dict[str, object] | None = None,
+    ) -> ChatResponse:
+        self.messages_seen.append(list(messages))
+        return ChatResponse(content=self.contents.pop(0), model=model)
+
+
+def _stub_rag(text: str, *, chunk_types: list[str], top_k: int) -> list[Citation]:
+    return []
+
+
+def _mk_env(tmp_path: Path) -> tuple[Engine, CampaignMemoryStore, StubEmbedder, int, int]:
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, SLUG)
+    session_id, scene_id = ensure_open_session_and_scene(engine)
+    store = CampaignMemoryStore.open(tmp_path, SLUG)
+    embedder = StubEmbedder(dim=16)
+    return engine, store, embedder, session_id, scene_id
+
+
+def _factory_from_scripts(scripts: dict[str, list[str]]):
+    """Build a factory that maps npc_slug -> an NPCAgent backed by its own
+    scripted chat. Each slug's script is consumed in call order.
+    """
+    fakes: dict[str, _ScriptedChat] = {
+        slug: _ScriptedChat(lines) for slug, lines in scripts.items()
+    }
+
+    def _factory(npc: NPC) -> NPCAgent:
+        chat = fakes[npc.slug]
+        return NPCAgent(
+            chat_fn=chat,
+            model="npc-model",
+            npc=NPCRequest(
+                npc_slug=npc.slug,
+                npc_name=npc.name,
+                npc_role=npc.role,
+                npc_dossier=npc.dossier_text,
+                scene_description="(placeholder)",
+                dm_narration="(placeholder)",
+                delegation_context="(placeholder)",
+            ),
+        )
+
+    _factory.fakes = fakes  # type: ignore[attr-defined]
+    return _factory
+
+
+# ---------------------------------------------------------------------------
+# Backward compatibility: no factory, no delegations
+# ---------------------------------------------------------------------------
+
+
+def test_no_factory_no_delegations_records_only_dm_turn(tmp_path: Path) -> None:
+    """Pre-M7 call pattern (no npc_agent_factory) works exactly as before."""
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        dm_chat = _ScriptedChat([_dm_json("The alley is quiet.")])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+        )
+
+        assert isinstance(result, DMTurnResult)
+        assert result.npc_turns == []
+
+        with SASession(engine) as db:
+            turns = list(db.scalars(select(Turn)))
+        assert len(turns) == 1
+        assert turns[0].speaker_npc_slug is None
+    finally:
+        engine.dispose()
+
+
+def test_factory_but_empty_delegations_records_only_dm_turn(tmp_path: Path) -> None:
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(
+            engine, slug="maya", name="Maya", role="fixer", dossier_text="x"
+        )
+        dm_chat = _ScriptedChat([_dm_json("Quiet.")])
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts({"maya": []})
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+
+        assert result.npc_turns == []
+        # DM got the "AVAILABLE NAMED NPCs" block because Maya is seeded.
+        assert "AVAILABLE NAMED NPCs" in dm_chat.messages_seen[0][1].content
+        assert "maya" in dm_chat.messages_seen[0][1].content
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Happy-path delegation fan-out
+# ---------------------------------------------------------------------------
+
+
+def test_one_delegation_spawns_one_npc_turn_in_ordinal_order(tmp_path: Path) -> None:
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(
+            engine, slug="maya", name="Maya", role="fixer", dossier_text="x"
+        )
+
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "You step into the rain.",
+                    delegated_lines=[
+                        {"npc_slug": "maya", "context": "Maya greets warily."}
+                    ],
+                )
+            ]
+        )
+        # Validator: first call validates DM narration, second call validates NPC.
+        val_chat = _ScriptedChat(
+            ['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}']
+        )
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts(
+            {"maya": [_npc_json('"Took you long enough."')]}
+        )
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+
+        assert len(result.npc_turns) == 1
+        npc_result: NpcTurnResult = result.npc_turns[0]
+        assert npc_result.speaker_npc_slug == "maya"
+        assert npc_result.dialog == '"Took you long enough."'
+
+        # Two Turn rows: 1 DM (speaker=None), 2 NPC (speaker=maya). Ordinals 1, 2.
+        with SASession(engine) as db:
+            turns = list(db.scalars(select(Turn).order_by(Turn.ordinal)))
+        assert len(turns) == 2
+        assert turns[0].speaker_npc_slug is None
+        assert turns[0].ordinal == 1
+        assert turns[1].speaker_npc_slug == "maya"
+        assert turns[1].ordinal == 2
+    finally:
+        engine.dispose()
+
+
+def test_two_delegations_spawn_two_npc_turns(tmp_path: Path) -> None:
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+        create_npc(engine, slug="rex", name="Rex", role="solo", dossier_text="x")
+
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "The scene sets.",
+                    delegated_lines=[
+                        {"npc_slug": "maya", "context": "Maya greets."},
+                        {"npc_slug": "rex", "context": "Rex grunts."},
+                    ],
+                )
+            ]
+        )
+        val_chat = _ScriptedChat(
+            [
+                '{"verdict":{"kind":"pass"}}',  # DM
+                '{"verdict":{"kind":"pass"}}',  # Maya
+                '{"verdict":{"kind":"pass"}}',  # Rex
+            ]
+        )
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts(
+            {
+                "maya": [_npc_json('"Hello."')],
+                "rex": [_npc_json('"Mm."')],
+            }
+        )
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+        assert len(result.npc_turns) == 2
+        assert [r.speaker_npc_slug for r in result.npc_turns] == ["maya", "rex"]
+
+        with SASession(engine) as db:
+            turns = list(db.scalars(select(Turn).order_by(Turn.ordinal)))
+        assert [t.speaker_npc_slug for t in turns] == [None, "maya", "rex"]
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Unseeded slug -> MALFORMED retry
+# ---------------------------------------------------------------------------
+
+
+def test_unseeded_slug_triggers_dm_retry(tmp_path: Path) -> None:
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        # Do NOT seed "ghost". The DM references it -> MALFORMED, retry, clean.
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "Opening.",
+                    delegated_lines=[
+                        {"npc_slug": "ghost", "context": "Ghost speaks."}
+                    ],
+                ),
+                _dm_json("Scene settles."),  # retry with no delegation
+            ]
+        )
+        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])  # second DM passes
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts({})
+
+        result = run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+        assert result.attempts == 2
+        assert result.narration == "Scene settles."
+        assert result.npc_turns == []
+
+        with SASession(engine) as db:
+            attempts = list(db.scalars(select(ValidationAttempt)))
+            turns = list(db.scalars(select(Turn)))
+        assert len(attempts) == 1
+        assert attempts[0].category == "malformed"
+        assert len(turns) == 1
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Summarizer ordering: runs AFTER last NPC turn
+# ---------------------------------------------------------------------------
+
+
+def test_summarizer_only_runs_after_last_npc_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(engine, slug="maya", name="Maya", role="fixer", dossier_text="x")
+
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "Quiet.",
+                    delegated_lines=[
+                        {"npc_slug": "maya", "context": "Maya greets."}
+                    ],
+                )
+            ]
+        )
+        val_chat = _ScriptedChat(
+            ['{"verdict":{"kind":"pass"}}', '{"verdict":{"kind":"pass"}}']
+        )
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts({"maya": [_npc_json('"Hi."')]})
+
+        summarizer_calls: list[int] = []
+
+        def spy_summarize(**kwargs: Any) -> None:
+            # Record how many turns exist when summarizer is called.
+            with SASession(engine) as db:
+                n = len(list(db.scalars(select(Turn))))
+            summarizer_calls.append(n)
+
+        mod = sys.modules["chrome_and_neon.orchestrator.run_dm_turn"]
+        monkeypatch.setattr(mod, "maybe_summarize_scene", spy_summarize)
+
+        sentinel_summarizer = object()
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            summarizer_agent=sentinel_summarizer,  # type: ignore[arg-type]
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+
+        # Summarizer fires ONCE, and at that point BOTH turns exist.
+        assert summarizer_calls == [2]
+    finally:
+        engine.dispose()

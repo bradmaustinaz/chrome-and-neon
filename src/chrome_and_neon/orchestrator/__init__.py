@@ -16,6 +16,10 @@ from chrome_and_neon.orchestrator.run_npc_turn import (
 )
 from chrome_and_neon.orchestrator.summarize_scene import maybe_summarize_scene
 
+# DMTurnResult forward-references NpcTurnResult (to avoid an import cycle).
+# Resolve the forward ref once both classes are loaded.
+DMTurnResult.model_rebuild()
+
 __all__ = [
     "DMTurnResult",
     "NpcTurnResult",

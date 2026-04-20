@@ -23,13 +23,15 @@ M6/D13: threads per-campaign memory through the turn.
 
 from __future__ import annotations
 
-from typing import Protocol
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Engine
 
 from chrome_and_neon.agents.base import AgentError
-from chrome_and_neon.agents.dm import DMAgent, DMRequest
+from chrome_and_neon.agents.dm import DMAgent, DMRequest, NpcSummary
+from chrome_and_neon.agents.npc import NPCAgent
 from chrome_and_neon.agents.summarizer import SummarizerAgent
 from chrome_and_neon.agents.validator import (
     Fail,
@@ -45,19 +47,29 @@ from chrome_and_neon.openrouter import ChatMessage
 from chrome_and_neon.orchestrator.summarize_scene import maybe_summarize_scene
 from chrome_and_neon.rag.embedder import Embedder
 from chrome_and_neon.rag.query import Citation
+from chrome_and_neon.state.models import NPC
 from chrome_and_neon.state.repo import (
     backfill_validation_attempt_turn_ids,
+    get_npc_by_slug,
+    list_npcs,
     record_turn,
     record_validation_attempt,
 )
 
+if TYPE_CHECKING:
+    from chrome_and_neon.orchestrator.run_npc_turn import NpcTurnResult
+
 __all__ = [
     "DMTurnResult",
     "MemoryQueryFn",
+    "NpcAgentFactory",
     "RAGQueryFn",
     "ValidatorExhaustedError",
     "run_dm_turn",
 ]
+
+
+NpcAgentFactory = Callable[[NPC], NPCAgent]
 
 
 class RAGQueryFn(Protocol):
@@ -97,6 +109,11 @@ class DMTurnResult(BaseModel):
     narration: str
     turn_id: int
     attempts: int  # 1 = pass-first-try; N = pass-after-(N-1)-retries
+    # M7 G13: NPC turns spawned by DelegatedLine fan-out, in DM-emitted order.
+    # Empty list = DM did not delegate (pre-M7 behavior).
+    npc_turns: list["NpcTurnResult"] = Field(default_factory=list)
+
+    model_config = {"arbitrary_types_allowed": True}
 
 
 class ValidatorExhaustedError(Exception):
@@ -160,6 +177,7 @@ def run_dm_turn(
     embedder: Embedder | None = None,
     summarize_threshold: int = 4000,
     memory_top_k: int = 6,
+    npc_agent_factory: NpcAgentFactory | None = None,
 ) -> DMTurnResult:
     """Run one narrate turn with a bounded rejection-retry loop.
 
@@ -188,13 +206,16 @@ def run_dm_turn(
     treating this raise as "nothing happened" will be wrong — check
     the DB state in that case.
     """
-    # Fail fast on partial summarizer configuration. All-three or all-None.
-    _configured = [summarizer_agent is not None, memory_store is not None, embedder is not None]
-    if any(_configured) and not all(_configured):
+    # Fail fast on partial dependency configuration. Previously (M6) the rule
+    # was "all three of summarizer_agent / memory_store / embedder, or none".
+    # M7 G13 loosens this: NPC fan-out needs memory_store + embedder but not
+    # a summarizer. The rule is now: if summarizer_agent is set, both memory
+    # deps must also be set. memory_store + embedder without summarizer_agent
+    # is fine (summarization is skipped at the call site).
+    if summarizer_agent is not None and (memory_store is None or embedder is None):
         raise ValueError(
-            "summarizer_agent, memory_store, and embedder must all be set or all be None; "
-            f"got summarizer_agent={summarizer_agent is not None}, "
-            f"memory_store={memory_store is not None}, embedder={embedder is not None}"
+            "when summarizer_agent is set, memory_store and embedder must also be set; "
+            f"got memory_store={memory_store is not None}, embedder={embedder is not None}"
         )
 
     # Memory query: happens ONCE per turn, before the retry loop. The
@@ -212,7 +233,25 @@ def run_dm_turn(
         # build_messages renders the ESTABLISHED CANON block.
         request = request.model_copy(update={"memory_context": episodic_ctx + semantic_ctx})
 
-    # Build history AFTER the memory-context injection — the system +
+    # M7 G13: if a factory is present, fetch seeded NPCs and pass them to
+    # the DM so it knows which named NPCs it may delegate dialog to. Empty
+    # list when no NPCs are seeded -- identical to pre-M7 behavior.
+    seeded_npc_rows: list[NPC] = []
+    seeded_slugs: set[str] = set()
+    if npc_agent_factory is not None:
+        seeded_npc_rows = list_npcs(engine)
+        seeded_slugs = {n.slug for n in seeded_npc_rows}
+        if seeded_npc_rows:
+            request = request.model_copy(
+                update={
+                    "seeded_npcs": [
+                        NpcSummary(slug=n.slug, name=n.name, role=n.role)
+                        for n in seeded_npc_rows
+                    ]
+                }
+            )
+
+    # Build history AFTER the memory-context injection -- the system +
     # user messages need to include the canon block on attempt 1.
     max_attempts = 1 + max_retries
     history: list[ChatMessage] = list(dm_agent.build_messages(request))
@@ -222,13 +261,15 @@ def run_dm_turn(
     for attempt_idx in range(1, max_attempts + 1):
         # Attempt 1: history is [system, user].
         # Attempt 2+: history already has prior (assistant, user) pairs appended.
-        # Call chat_fn directly so we retain the raw text if parse_response raises AgentError.
+        # Call chat_fn directly so we retain the raw text if parse_response
+        # raises AgentError. Forward the DM agent's configured response_format
+        # (json_object in M7) so the API enforces JSON shape server-side.
         raw_response = dm_agent.chat_fn(
             model=dm_agent.model,
             messages=history,
             temperature=dm_agent.temperature,
             max_tokens=dm_agent.max_tokens,
-            response_format=None,
+            response_format=dm_agent.response_format,
         )
         raw_text = raw_response.content
 
@@ -239,6 +280,42 @@ def run_dm_turn(
             malformed_fail = Fail(
                 category=RejectionCategory.MALFORMED,
                 reason=f"DM returned empty or unparseable output: {exc}",
+                citation=None,
+            )
+            last_fail = malformed_fail
+            record_validation_attempt(
+                engine,
+                scene_id=scene_id,
+                attempt_ordinal=attempt_idx,
+                rejected_narration=raw_text,
+                category=malformed_fail.category.value,
+                reason=malformed_fail.reason,
+                citation_book=None,
+                citation_page=None,
+                citation_section=None,
+                validator_model=validator_agent.model,
+            )
+            recorded_ordinals.append(attempt_idx)
+            history.append(ChatMessage(role="assistant", content=raw_text))
+            history.append(ChatMessage(role="user", content=_format_rejection(malformed_fail)))
+            continue
+
+        # M7 G13: pre-check delegated_lines references unseeded NPC slugs.
+        # This runs BEFORE the validator so a hallucinated slug fails fast
+        # through the existing MALFORMED retry path.
+        unseeded = [
+            line.npc_slug
+            for line in dm_response.delegated_lines
+            if line.npc_slug not in seeded_slugs
+        ]
+        if unseeded:
+            malformed_fail = Fail(
+                category=RejectionCategory.MALFORMED,
+                reason=(
+                    "DM delegated to NPC slug(s) with no seeded NPC row: "
+                    f"{', '.join(sorted(unseeded))}. Only seeded NPCs may be "
+                    "addressed via delegated_lines."
+                ),
                 citation=None,
             )
             last_fail = malformed_fail
@@ -280,6 +357,7 @@ def run_dm_turn(
                 prompt_tokens=raw_response.prompt_tokens,
                 completion_tokens=raw_response.completion_tokens,
                 finish_reason=raw_response.finish_reason,
+                speaker_npc_slug=None,
             )
             assert turn.id is not None
             if recorded_ordinals:
@@ -290,10 +368,55 @@ def run_dm_turn(
                     attempt_ordinals=recorded_ordinals,
                 )
 
-            # Post-pass summarizer trigger. All three deps must be
-            # configured; otherwise skip silently (M5-compatible path).
-            # Protocol errors propagate — they indicate misconfig, not
-            # a transient issue; the DM turn is already persisted.
+            # M7 G13: fan out one NPC turn per DelegatedLine. Each result
+            # records its own Turn row with speaker_npc_slug; if any
+            # ValidatorExhaustedError surfaces from run_npc_turn it bubbles
+            # up and fails the whole DM-turn call (an NPC we can't validate
+            # is a campaign-integrity problem, not partial success).
+            npc_turns: list[NpcTurnResult] = []
+            if (
+                dm_response.delegated_lines
+                and npc_agent_factory is not None
+                and memory_store is not None
+                and embedder is not None
+            ):
+                # Local import avoids the circular dep with run_npc_turn
+                # (which itself imports from this module).
+                from chrome_and_neon.orchestrator.run_npc_turn import run_npc_turn
+
+                for line in dm_response.delegated_lines:
+                    npc = get_npc_by_slug(engine, line.npc_slug)
+                    # Unseeded slugs were caught in the pre-check above --
+                    # if we reach here, the row must exist.
+                    assert npc is not None, (
+                        f"post-pass: NPC row missing for slug {line.npc_slug!r}"
+                    )
+                    npc_agent = npc_agent_factory(npc)
+                    npc_result = run_npc_turn(
+                        npc=npc,
+                        npc_agent=npc_agent,
+                        dm_narration=narration,
+                        player_input=request.player_input,
+                        delegation_context=line.context,
+                        validator_agent=validator_agent,
+                        rag_query=rag_query,
+                        engine=engine,
+                        memory_store=memory_store,
+                        embedder=embedder,
+                        scene_id=scene_id,
+                        session_id=session_id,
+                        campaign_slug=campaign_slug,
+                        scene_description=request.scene_description,
+                        max_retries=max_retries,
+                        canon_ctx=canon_ctx,
+                        memory_top_k=memory_top_k,
+                    )
+                    npc_turns.append(npc_result)
+
+            # Post-pass summarizer trigger. Runs AFTER the last NPC turn
+            # (if any) so the summarizer sees all turns of this narrate
+            # call in order. All three deps must be configured; otherwise
+            # skip silently (M5-compatible path).
             if summarizer_agent is not None and memory_store is not None and embedder is not None:
                 maybe_summarize_scene(
                     engine=engine,
@@ -306,7 +429,12 @@ def run_dm_turn(
                     scene_description=request.scene_description,
                     threshold=summarize_threshold,
                 )
-            return DMTurnResult(narration=narration, turn_id=turn.id, attempts=attempt_idx)
+            return DMTurnResult(
+                narration=narration,
+                turn_id=turn.id,
+                attempts=attempt_idx,
+                npc_turns=npc_turns,
+            )
 
         # Fail path — record orphan, append retry context, loop.
         fail: Fail = verdict_response.verdict

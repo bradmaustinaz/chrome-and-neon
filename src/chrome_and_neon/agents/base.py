@@ -76,6 +76,16 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
     def max_tokens(self) -> int | None:
         return self._max_tokens
 
+    @property
+    def response_format(self) -> dict[str, Any] | None:
+        """The chat-API response_format the agent was constructed with.
+
+        Exposed so orchestrator paths that call `chat_fn` directly (rather
+        than through `invoke()`) can forward the agent's configured JSON-mode
+        setting instead of hard-coding `response_format=None`.
+        """
+        return self._response_format
+
     @abstractmethod
     def build_messages(self, request: Req) -> list[ChatMessage]:
         """Assemble the message list for the LLM call."""
