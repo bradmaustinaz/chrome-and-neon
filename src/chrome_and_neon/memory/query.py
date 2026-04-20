@@ -107,16 +107,30 @@ def query_npc(
     top_k: int = 5,
     embedder: Embedder,
     store: CampaignMemoryStore,
+    observation_kind: str | None = None,
 ) -> list[MemoryCitation]:
     """Retrieve the top-k most similar memories for `npc_id` matching `text`.
 
     `npc_id` is required — querying "all NPCs" is not a supported op.
     If `npc_id` is empty string or whitespace, returns [].
+
+    `observation_kind` (M7 B4): when set, further filters by the observation's
+    kind ("about_pc" / "about_world" / "about_self"). NPC agents in M7 may want
+    only about_pc observations to ground PC-facing dialog; None = all kinds.
+    Chroma requires `$and` for multi-key where clauses.
     """
     if not text.strip() or not npc_id.strip():
         return []
     [vec] = embedder.embed_batch([text])
-    where = {"npc_id": npc_id}
+    if observation_kind is None:
+        where: dict[str, Any] = {"npc_id": npc_id}
+    else:
+        where = {
+            "$and": [
+                {"npc_id": npc_id},
+                {"observation_kind": observation_kind},
+            ]
+        }
     raw = store.query_npc(embedding=vec, top_k=top_k, where=where)
     return _build_citations(raw, memory_type=MemoryRecordType.NPC.value)
 
