@@ -45,6 +45,7 @@ class _FakeChat:
         messages: list[ChatMessage],
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, object] | None = None,
     ) -> ChatResponse:
         self.calls.append(
             {
@@ -52,6 +53,7 @@ class _FakeChat:
                 "messages": messages,
                 "temperature": temperature,
                 "max_tokens": max_tokens,
+                "response_format": response_format,
             }
         )
         return ChatResponse(content=self.content, model=model)
@@ -106,3 +108,43 @@ def test_agent_optional_sampling_params_default_to_none() -> None:
     call = fake.calls[0]
     assert call["temperature"] is None
     assert call["max_tokens"] is None
+
+
+def test_agent_passes_response_format_when_configured() -> None:
+    fake = _FakeChat(content="ok")
+    agent = _EchoAgent(
+        chat_fn=fake,
+        model="m",
+        response_format={"type": "json_object"},
+    )
+    agent.invoke(_EchoReq(prompt="x"))
+    assert fake.calls[0]["response_format"] == {"type": "json_object"}
+
+
+def test_agent_response_format_defaults_to_none() -> None:
+    fake = _FakeChat(content="ok")
+    agent = _EchoAgent(chat_fn=fake, model="m")
+    agent.invoke(_EchoReq(prompt="x"))
+    assert fake.calls[0]["response_format"] is None
+
+
+def test_agent_invoke_with_messages_uses_provided_messages() -> None:
+    fake = _FakeChat(content="multi-turn-ok")
+    agent = _EchoAgent(chat_fn=fake, model="m")
+    pre_built = [
+        ChatMessage(role="system", content="S"),
+        ChatMessage(role="user", content="U1"),
+        ChatMessage(role="assistant", content="A1"),
+        ChatMessage(role="user", content="U2"),
+    ]
+    result = agent.invoke_with_messages(pre_built, _EchoReq(prompt="ignored"))
+    assert result.echo == "multi-turn-ok"
+    assert fake.calls[0]["messages"] == pre_built
+
+
+def test_agent_exposes_chat_fn_and_sampling_as_public_properties() -> None:
+    fake = _FakeChat()
+    agent = _EchoAgent(chat_fn=fake, model="m", temperature=0.2, max_tokens=64)
+    assert agent.chat_fn is fake
+    assert agent.temperature == 0.2
+    assert agent.max_tokens == 64

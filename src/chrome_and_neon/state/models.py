@@ -14,6 +14,7 @@ import re
 import unicodedata
 from datetime import UTC, datetime
 
+from pydantic import ConfigDict
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
@@ -22,6 +23,7 @@ __all__ = [
     "Scene",
     "Session",
     "Turn",
+    "ValidationAttempt",
     "slugify",
     "utcnow",
 ]
@@ -99,4 +101,32 @@ class Turn(SQLModel, table=True):
     prompt_tokens: int = Field(default=0, ge=0)
     completion_tokens: int = Field(default=0, ge=0)
     finish_reason: str | None = Field(default=None, max_length=50)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class ValidationAttempt(SQLModel, table=True):
+    """One rejected DM narration attempt within a narrate turn.
+
+    `turn_id IS NULL` means the rejection sequence that owned this row
+    ultimately exhausted — there is no final Turn for the sequence. On pass,
+    the orchestrator backfills `turn_id` so all rows in a completed sequence
+    hang off the final `Turn`. Citation fields are flat (book/page/section)
+    rather than a JSON blob so eval queries don't have to parse.
+    """
+
+    model_config = ConfigDict(validate_default=True, validate_assignment=True)  # type: ignore[assignment]
+
+    __tablename__ = "validation_attempt"
+
+    id: int | None = Field(default=None, primary_key=True)
+    scene_id: int = Field(foreign_key="scene.id", index=True)
+    turn_id: int | None = Field(default=None, foreign_key="turn.id", index=True)
+    attempt_ordinal: int = Field(ge=1)
+    rejected_narration: str
+    category: str = Field(max_length=40)
+    reason: str
+    citation_book: str | None = Field(default=None, max_length=100)
+    citation_page: int | None = Field(default=None)
+    citation_section: str | None = Field(default=None, max_length=200)
+    validator_model: str = Field(max_length=200)
     created_at: datetime = Field(default_factory=utcnow)

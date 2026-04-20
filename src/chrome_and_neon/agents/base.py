@@ -4,8 +4,9 @@ Every agent has Pydantic-typed input and output schemas. The `ChatFn` is
 injected at construction time so tests can pass a mock.
 
 Transient-error retries (rate limits, network blips) are NOT handled here —
-they're the `ChatFn` wrapper's responsibility. This base class is only
-concerned with the agent's prompt assembly and response parsing.
+they're the `ChatFn` wrapper's responsibility (see `openrouter.with_transient_retries`).
+This base class is only concerned with the agent's prompt assembly and
+response parsing.
 
 Validator-reject retries (a separate concept — the orchestrator re-prompts
 with a rejection reason) live in the orchestrator, not here.
@@ -14,6 +15,7 @@ with a rejection reason) live in the orchestrator, not here.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -44,15 +46,35 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
         model: str,
         temperature: float | None = None,
         max_tokens: int | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> None:
         self._chat_fn = chat_fn
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
+        self._response_format = response_format
 
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def chat_fn(self) -> ChatFn:
+        """The injected ChatFn.
+
+        Exposed so the orchestrator can call the chat_fn directly in multi-turn
+        retry loops — specifically to retain the raw completion text when
+        `parse_response` raises `AgentError` (needed for MALFORMED synthesis).
+        """
+        return self._chat_fn
+
+    @property
+    def temperature(self) -> float | None:
+        return self._temperature
+
+    @property
+    def max_tokens(self) -> int | None:
+        return self._max_tokens
 
     @abstractmethod
     def build_messages(self, request: Req) -> list[ChatMessage]:
@@ -65,13 +87,22 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
         Raise `AgentError` (or subclass) if the text is malformed.
         """
 
-    def invoke(self, request: Req) -> Resp:
-        """Run one agent turn: build messages, call LLM, parse response."""
-        messages = self.build_messages(request)
+    def invoke_with_messages(self, messages: list[ChatMessage], request: Req) -> Resp:
+        """Call chat_fn with caller-provided messages and parse the result.
+
+        Used by the orchestrator when running multi-turn retry histories.
+        Bypasses `build_messages()` entirely — the caller owns the full message
+        list and is responsible for its contents.
+        """
         response = self._chat_fn(
             model=self._model,
             messages=messages,
             temperature=self._temperature,
             max_tokens=self._max_tokens,
+            response_format=self._response_format,
         )
         return self.parse_response(response.content, request)
+
+    def invoke(self, request: Req) -> Resp:
+        """Run one agent turn: build messages, call LLM, parse response."""
+        return self.invoke_with_messages(self.build_messages(request), request)

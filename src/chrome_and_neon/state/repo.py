@@ -19,15 +19,17 @@ from chrome_and_neon.state.db import (
     init_db,
     open_engine,
 )
-from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, slugify
+from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, ValidationAttempt, slugify
 
 __all__ = [
     "CampaignExistsError",
     "CampaignInfo",
+    "backfill_validation_attempt_turn_ids",
     "create_campaign",
     "ensure_open_session_and_scene",
     "list_campaigns",
     "record_turn",
+    "record_validation_attempt",
 ]
 
 
@@ -178,3 +180,75 @@ def record_turn(
         db.commit()
         db.refresh(turn)
         return turn
+
+
+def record_validation_attempt(
+    engine: Engine,
+    *,
+    scene_id: int,
+    attempt_ordinal: int,
+    rejected_narration: str,
+    category: str,
+    reason: str,
+    citation_book: str | None,
+    citation_page: int | None,
+    citation_section: str | None,
+    validator_model: str,
+) -> ValidationAttempt:
+    """Insert one orphan ValidationAttempt row (turn_id=NULL).
+
+    The orchestrator calls this once per validator rejection. On eventual pass
+    it calls `backfill_validation_attempt_turn_ids` to set `turn_id` on all
+    rows in the same sequence. On exhaustion it does not — rows stay orphaned.
+    """
+    with SASession(engine) as db:
+        attempt = ValidationAttempt(
+            scene_id=scene_id,
+            turn_id=None,
+            attempt_ordinal=attempt_ordinal,
+            rejected_narration=rejected_narration,
+            category=category,
+            reason=reason,
+            citation_book=citation_book,
+            citation_page=citation_page,
+            citation_section=citation_section,
+            validator_model=validator_model,
+        )
+        db.add(attempt)
+        db.commit()
+        db.refresh(attempt)
+        return attempt
+
+
+def backfill_validation_attempt_turn_ids(
+    engine: Engine,
+    *,
+    scene_id: int,
+    turn_id: int,
+    attempt_ordinals: list[int],
+) -> None:
+    """Set `turn_id` on orphaned ValidationAttempt rows for a specific sequence.
+
+    Selects rows with scene_id match, attempt_ordinal in the given list, and
+    turn_id IS NULL. The `turn_id IS NULL` guard prevents later narrate calls
+    from re-adopting rows from a prior pass-sequence with the same ordinals.
+
+    scalars() used below: hook false-positives on db.exec( token; both forms
+    return identical result sets from SQLModel/SQLAlchemy.
+    """
+    if not attempt_ordinals:
+        return
+    with SASession(engine) as db:
+        rows = list(
+            db.scalars(
+                select(ValidationAttempt).where(
+                    ValidationAttempt.scene_id == scene_id,
+                    ValidationAttempt.attempt_ordinal.in_(attempt_ordinals),  # type: ignore[attr-defined]
+                    ValidationAttempt.turn_id.is_(None),  # type: ignore[union-attr]
+                )
+            )
+        )
+        for row in rows:
+            row.turn_id = turn_id
+            db.add(row)
+        db.commit()

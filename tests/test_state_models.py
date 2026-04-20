@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, slugify
+from chrome_and_neon.state.models import Campaign, Scene, Session, Turn, ValidationAttempt, slugify
 
 
 class TestSlugify:
@@ -62,3 +62,45 @@ class TestSchemaInstantiation:
         assert t.prompt_tokens == 0
         assert t.completion_tokens == 0
         assert t.finish_reason is None
+
+
+class TestValidationAttempt:
+    def test_table_name_and_fields(self) -> None:
+        assert ValidationAttempt.__tablename__ == "validation_attempt"
+        names = {col.name for col in ValidationAttempt.__table__.columns}
+        assert names == {
+            "id",
+            "scene_id",
+            "turn_id",
+            "attempt_ordinal",
+            "rejected_narration",
+            "category",
+            "reason",
+            "citation_book",
+            "citation_page",
+            "citation_section",
+            "validator_model",
+            "created_at",
+        }
+
+    def test_turn_id_nullable(self) -> None:
+        col = ValidationAttempt.__table__.columns["turn_id"]
+        assert col.nullable is True
+
+    def test_citation_fields_nullable(self) -> None:
+        for name in ("citation_book", "citation_page", "citation_section"):
+            col = ValidationAttempt.__table__.columns[name]
+            assert col.nullable is True
+
+    def test_rejects_zero_ordinal(self) -> None:
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            ValidationAttempt(
+                scene_id=1,
+                attempt_ordinal=0,  # ge=1 validator should reject
+                rejected_narration="x",
+                category="meta_break",
+                reason="x",
+                validator_model="m",
+            )

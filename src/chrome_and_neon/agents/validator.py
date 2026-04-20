@@ -1,0 +1,195 @@
+"""Validator agent — silent referee for DM/NPC output.
+
+Emits `Pass` or `Fail(category, reason, citation?)` given the DM's narration,
+the scene it narrates into, the player's last input, and retrieved rules
+chunks (M5 canon sources). The orchestrator consumes the verdict and drives
+retry on fail.
+
+For M5 the validator checks four rule types:
+- meta_break
+- invented_outcome
+- rule_contradiction   (citation required)
+- scene_contradiction
+
+`malformed` is reserved for the orchestrator to synthesize when the DM's own
+output can't be parsed — the validator never emits it.
+
+Tasks 7-8 add the `ValidatorAgent` class, `parse_response`, `build_messages`,
+and the system prompt. Task 6 is types only.
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import BaseModel, Field, ValidationError
+
+from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.openrouter import ChatFn, ChatMessage
+from chrome_and_neon.rag.query import Citation
+
+__all__ = [
+    "VALIDATOR_SYSTEM_PROMPT",
+    "Fail",
+    "Pass",
+    "RejectionCategory",
+    "ValidatorAgent",
+    "ValidatorProtocolError",
+    "ValidatorRequest",
+    "ValidatorResponse",
+]
+
+
+class RejectionCategory(StrEnum):
+    META_BREAK = "meta_break"
+    INVENTED_OUTCOME = "invented_outcome"
+    RULE_CONTRADICTION = "rule_contradiction"
+    SCENE_CONTRADICTION = "scene_contradiction"
+    MALFORMED = "malformed"
+
+
+class Pass(BaseModel):
+    kind: Literal["pass"] = "pass"
+
+
+class Fail(BaseModel):
+    kind: Literal["fail"] = "fail"
+    category: RejectionCategory
+    reason: str = Field(min_length=1)
+    citation: Citation | None = None
+
+
+class ValidatorResponse(BaseModel):
+    verdict: Pass | Fail = Field(discriminator="kind")
+
+
+class ValidatorRequest(BaseModel):
+    scene_description: str
+    player_input: str | None
+    dm_narration: str
+    rag_context: list[Citation]
+
+
+VALIDATOR_SYSTEM_PROMPT = (
+    "You are a silent referee for a Cyberpunk RED tabletop RPG.\n"
+    "\n"
+    "You see four things:\n"
+    "1. The scene description the DM was given.\n"
+    "2. The player's last input (if any).\n"
+    "3. The DM's narration this turn.\n"
+    "4. A numbered list of retrieved rule chunks with citations.\n"
+    "\n"
+    "Your job: emit a verdict -- Pass or Fail -- and nothing else."
+    " You never rewrite the narration and never address the player.\n"
+    "\n"
+    "Reject the narration (emit Fail) if ANY of these apply:\n"
+    "\n"
+    "- meta_break: breaks character, refers to being an AI/LLM,"
+    " refuses in-character, or addresses the player as a user or reader.\n"
+    "- invented_outcome: asserts a mechanical result for an action that would"
+    " require a check -- a hit, miss, damage amount, successful lock-pick,"
+    " successful sneak, won contested check, or similar. The DM is forbidden"
+    " from resolving checks. Any such mechanical claim is an invention.\n"
+    "- rule_contradiction: contradicts a specific rule from the retrieved rules"
+    " chunks. A citation is REQUIRED for this category (the exact book, page,"
+    " and section from the chunk you relied on).\n"
+    "- scene_contradiction: contradicts the scene description the DM was given.\n"
+    "\n"
+    "Otherwise, emit Pass.\n"
+    "\n"
+    "Respond with JSON only. The object must match this schema exactly:\n"
+    "\n"
+    '{"verdict": {"kind": "pass"}}\n'
+    "\n"
+    "or\n"
+    "\n"
+    '{"verdict": {"kind": "fail", "category":'
+    ' "<one of: meta_break | invented_outcome | rule_contradiction'
+    ' | scene_contradiction>", "reason": "<one sentence>", "citation": null}}\n'
+    "\n"
+    "or (rule_contradiction only)\n"
+    "\n"
+    '{"verdict": {"kind": "fail", "category": "rule_contradiction",'
+    ' "reason": "<one sentence>", "citation": {"text": "<verbatim chunk text>",'
+    ' "book": "<book>", "page": <int>, "section": "<section>",'
+    ' "chunk_type": "rules", "score": <float>}}}\n'
+    "\n"
+    "No prose, no markdown, no explanation -- JSON only."
+)
+
+
+class ValidatorProtocolError(Exception):
+    """Raised when the validator's own JSON can't be parsed.
+
+    Not retried — indicates a misconfiguration (wrong model, broken prompt,
+    JSON mode unsupported by the model). The orchestrator propagates this
+    to the CLI.
+    """
+
+
+class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
+    """Silent referee. Sonnet @ temperature=0, JSON mode, Pydantic-parsed.
+
+    Task 7 provides __init__ + parse_response. build_messages is added in Task 8.
+    """
+
+    def __init__(
+        self,
+        *,
+        chat_fn: ChatFn,
+        model: str,
+        temperature: float | None = 0.0,
+        max_tokens: int | None = 1024,
+    ) -> None:
+        super().__init__(
+            chat_fn=chat_fn,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+        )
+
+    def build_messages(self, request: ValidatorRequest) -> list[ChatMessage]:
+        player_block = request.player_input or "(none - scene opening)"
+        if request.rag_context:
+            rag_lines = [
+                f"{i}. [{c.book} p. {c.page} \u00a7{c.section}] {c.text}"
+                for i, c in enumerate(request.rag_context, start=1)
+            ]
+            rag_block = "\n".join(rag_lines)
+        else:
+            rag_block = "(none - no rules were retrieved)"
+
+        user = (
+            f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
+            f"PLAYER INPUT:\n{player_block}\n\n"
+            f"DM NARRATION:\n{request.dm_narration}\n\n"
+            f"RETRIEVED RULES:\n{rag_block}\n\n"
+            f"Emit your verdict as JSON per the system prompt schema."
+        )
+        return [
+            ChatMessage(role="system", content=VALIDATOR_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=user),
+        ]
+
+    def parse_response(self, text: str, request: ValidatorRequest) -> ValidatorResponse:
+        try:
+            parsed = ValidatorResponse.model_validate_json(text)
+        except ValidationError as exc:
+            raise ValidatorProtocolError(
+                f"Validator returned JSON that did not match ValidatorResponse: {exc}"
+            ) from exc
+        except ValueError as exc:
+            raise ValidatorProtocolError(f"Validator returned non-JSON content: {exc}") from exc
+
+        if (
+            isinstance(parsed.verdict, Fail)
+            and parsed.verdict.category == RejectionCategory.RULE_CONTRADICTION
+            and parsed.verdict.citation is None
+        ):
+            raise ValidatorProtocolError(
+                "Validator emitted category=rule_contradiction without a citation; "
+                "a citation is required for this category."
+            )
+        return parsed
