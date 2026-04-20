@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from chrome_and_neon.agents.validator import (
+    VALIDATOR_SYSTEM_PROMPT,
     Fail,
     Pass,
     RejectionCategory,
@@ -196,3 +197,64 @@ def test_validator_unknown_kind_discriminator_is_protocol_error() -> None:
     agent = ValidatorAgent(chat_fn=_FakeChat(content=text), model="m")
     with pytest.raises(ValidatorProtocolError):
         agent.parse_response(text, _stub_request())
+
+
+def test_validator_build_messages_uses_system_prompt() -> None:
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(_stub_request())
+    assert len(msgs) == 2
+    assert msgs[0].role == "system"
+    assert msgs[0].content == VALIDATOR_SYSTEM_PROMPT
+
+
+def test_validator_build_messages_user_block_contains_all_context() -> None:
+    citation = Citation(
+        text="Armor halves damage from melee.",
+        book="Core",
+        page=197,
+        section="SP",
+        chunk_type="rules",
+        score=0.88,
+    )
+    req = ValidatorRequest(
+        scene_description="A ripperdoc waiting room.",
+        player_input="I ask for the Kerenzikov.",
+        dm_narration="The doc nods and hands you the chip.",
+        rag_context=[citation],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(req)
+    user = msgs[1].content
+    assert msgs[1].role == "user"
+    assert "ripperdoc waiting room" in user
+    assert "Kerenzikov" in user
+    assert "The doc nods" in user
+    assert "Core" in user
+    assert "197" in user
+    assert "Armor halves damage" in user
+
+
+def test_validator_build_messages_handles_no_player_input() -> None:
+    req = ValidatorRequest(
+        scene_description="Scene open.",
+        player_input=None,
+        dm_narration="The neon flickers.",
+        rag_context=[],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(req)
+    user = msgs[1].content.lower()
+    assert "(none" in user or "no player" in user
+
+
+def test_validator_build_messages_handles_empty_rag_context() -> None:
+    req = ValidatorRequest(
+        scene_description="Scene.",
+        player_input=None,
+        dm_narration="X.",
+        rag_context=[],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(req)
+    user = msgs[1].content.lower()
+    assert "(none" in user or "no rules" in user

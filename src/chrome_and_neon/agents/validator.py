@@ -30,6 +30,7 @@ from chrome_and_neon.openrouter import ChatFn, ChatMessage
 from chrome_and_neon.rag.query import Citation
 
 __all__ = [
+    "VALIDATOR_SYSTEM_PROMPT",
     "Fail",
     "Pass",
     "RejectionCategory",
@@ -70,6 +71,54 @@ class ValidatorRequest(BaseModel):
     rag_context: list[Citation]
 
 
+VALIDATOR_SYSTEM_PROMPT = (
+    "You are a silent referee for a Cyberpunk RED tabletop RPG.\n"
+    "\n"
+    "You see four things:\n"
+    "1. The scene description the DM was given.\n"
+    "2. The player's last input (if any).\n"
+    "3. The DM's narration this turn.\n"
+    "4. A numbered list of retrieved rule chunks with citations.\n"
+    "\n"
+    "Your job: emit a verdict -- Pass or Fail -- and nothing else."
+    " You never rewrite the narration and never address the player.\n"
+    "\n"
+    "Reject the narration (emit Fail) if ANY of these apply:\n"
+    "\n"
+    "- meta_break: breaks character, refers to being an AI/LLM,"
+    " refuses in-character, or addresses the player as a user or reader.\n"
+    "- invented_outcome: asserts a mechanical result for an action that would"
+    " require a check -- a hit, miss, damage amount, successful lock-pick,"
+    " successful sneak, won contested check, or similar. The DM is forbidden"
+    " from resolving checks. Any such mechanical claim is an invention.\n"
+    "- rule_contradiction: contradicts a specific rule from the retrieved rules"
+    " chunks. A citation is REQUIRED for this category (the exact book, page,"
+    " and section from the chunk you relied on).\n"
+    "- scene_contradiction: contradicts the scene description the DM was given.\n"
+    "\n"
+    "Otherwise, emit Pass.\n"
+    "\n"
+    "Respond with JSON only. The object must match this schema exactly:\n"
+    "\n"
+    '{"verdict": {"kind": "pass"}}\n'
+    "\n"
+    "or\n"
+    "\n"
+    '{"verdict": {"kind": "fail", "category":'
+    ' "<one of: meta_break | invented_outcome | rule_contradiction'
+    ' | scene_contradiction>", "reason": "<one sentence>", "citation": null}}\n'
+    "\n"
+    "or (rule_contradiction only)\n"
+    "\n"
+    '{"verdict": {"kind": "fail", "category": "rule_contradiction",'
+    ' "reason": "<one sentence>", "citation": {"text": "<verbatim chunk text>",'
+    ' "book": "<book>", "page": <int>, "section": "<section>",'
+    ' "chunk_type": "rules", "score": <float>}}}\n'
+    "\n"
+    "No prose, no markdown, no explanation -- JSON only."
+)
+
+
 class ValidatorProtocolError(Exception):
     """Raised when the validator's own JSON can't be parsed.
 
@@ -102,7 +151,27 @@ class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
         )
 
     def build_messages(self, request: ValidatorRequest) -> list[ChatMessage]:
-        raise NotImplementedError("build_messages lands in Task 8.")
+        player_block = request.player_input or "(none - scene opening)"
+        if request.rag_context:
+            rag_lines = [
+                f"{i}. [{c.book} p. {c.page} \u00a7{c.section}] {c.text}"
+                for i, c in enumerate(request.rag_context, start=1)
+            ]
+            rag_block = "\n".join(rag_lines)
+        else:
+            rag_block = "(none - no rules were retrieved)"
+
+        user = (
+            f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
+            f"PLAYER INPUT:\n{player_block}\n\n"
+            f"DM NARRATION:\n{request.dm_narration}\n\n"
+            f"RETRIEVED RULES:\n{rag_block}\n\n"
+            f"Emit your verdict as JSON per the system prompt schema."
+        )
+        return [
+            ChatMessage(role="system", content=VALIDATOR_SYSTEM_PROMPT),
+            ChatMessage(role="user", content=user),
+        ]
 
     def parse_response(self, text: str, request: ValidatorRequest) -> ValidatorResponse:
         try:
