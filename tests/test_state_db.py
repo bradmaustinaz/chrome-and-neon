@@ -129,6 +129,15 @@ class TestInitDbM6Migrations:
         with engine.connect() as conn:
             return {row[1] for row in conn.execute(text("PRAGMA table_info(turn)"))}
 
+    @staticmethod
+    def _column_type(engine: Engine, table: str, column: str) -> str:
+        with engine.connect() as conn:
+            rows = conn.execute(text(f"PRAGMA table_info({table})")).all()
+        for _cid, name, type_, _notnull, _dflt, _pk in rows:
+            if name == column:
+                return str(type_)
+        raise AssertionError(f"column {column!r} not found on table {table!r}")
+
     def test_init_db_creates_memory_record_table(self, tmp_path: Path) -> None:
         engine = open_engine(tmp_path, "neon-dreams")
         init_db(engine)
@@ -150,6 +159,8 @@ class TestInitDbM6Migrations:
         engine = open_engine(tmp_path, "neon-dreams")
         # Hand-roll the legacy turn table BEFORE calling init_db, so the
         # subsequent create_all sees it as already-existing and leaves it alone.
+        # Minimal schema — enough to make create_all skip the table; not faithful
+        # M5 layout.
         with engine.begin() as conn:
             conn.execute(
                 text(
@@ -177,3 +188,30 @@ class TestInitDbM6Migrations:
         init_db(engine)
         assert "summarized_at" in self._turn_columns(engine)
         engine.dispose()
+
+    def test_fresh_and_migrated_summarized_at_have_same_column_type(self, tmp_path: Path) -> None:
+        """Fresh-DB and migrated-DB must produce the same `summarized_at` type string.
+
+        Protects against `ALTER TABLE ... TYPE` drifting from what SQLModel's
+        `create_all(...)` emits for the same Python field annotation.
+        """
+        # Fresh DB
+        fresh = open_engine(tmp_path, "fresh-camp")
+        init_db(fresh)
+        fresh_type = self._column_type(fresh, "turn", "summarized_at")
+        fresh.dispose()
+
+        # Migrated DB (simulate M5-era schema without summarized_at)
+        legacy = open_engine(tmp_path, "legacy-camp")
+        with legacy.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE turn (id INTEGER PRIMARY KEY, scene_id INTEGER, "
+                    "ordinal INTEGER, narration TEXT)"
+                )
+            )
+        init_db(legacy)
+        migrated_type = self._column_type(legacy, "turn", "summarized_at")
+        legacy.dispose()
+
+        assert fresh_type == migrated_type

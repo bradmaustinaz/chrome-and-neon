@@ -69,13 +69,16 @@ def init_db(engine: Engine) -> None:
             )
         )
 
-        # M6 A2: backfill `turn.summarized_at` on M5-era DBs. `create_all` is a
-        # no-op for existing tables, so a pre-A1 `state.db` file would be missing
-        # this column. PRAGMA table_info row layout is (cid, name, type, notnull,
-        # dflt_value, pk) — name is index 1.
+        # M6 A2: backfill `turn.summarized_at` on DBs created before A1 added
+        # summarized_at to the Turn model. `create_all` is a no-op for existing
+        # tables, so a pre-A1 `state.db` file would be missing this column.
+        # PRAGMA table_info row layout is (cid, name, type, notnull, dflt_value,
+        # pk) — name is index 1. Use DATETIME (not TIMESTAMP) to match the
+        # column type string that `SQLModel.metadata.create_all` emits for a
+        # `datetime | None` field on SQLite.
         turn_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(turn)"))}
         if "summarized_at" not in turn_columns:
-            conn.execute(text("ALTER TABLE turn ADD COLUMN summarized_at TIMESTAMP"))
+            conn.execute(text("ALTER TABLE turn ADD COLUMN summarized_at DATETIME"))
 
 
 def _active_pointer_path(data_dir: Path) -> Path:
