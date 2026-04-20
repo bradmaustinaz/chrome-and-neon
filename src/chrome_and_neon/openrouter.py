@@ -12,14 +12,22 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+import openai
 from openai import OpenAI
 from pydantic import BaseModel, Field
+from tenacity import (
+    retry,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 __all__ = [
     "ChatFn",
     "ChatMessage",
     "ChatResponse",
     "OpenRouterClient",
+    "with_transient_retries",
 ]
 
 
@@ -110,3 +118,37 @@ class OpenRouterClient(BaseModel):
             completion_tokens=usage.completion_tokens if usage else 0,
             finish_reason=choice.finish_reason,
         )
+
+
+# ---------------------------------------------------------------------------
+# Transient-error retry wrapper
+# ---------------------------------------------------------------------------
+
+_TRANSIENT_EXCEPTIONS: tuple[type[BaseException], ...] = (
+    openai.RateLimitError,
+    openai.APIConnectionError,
+    openai.APITimeoutError,
+    openai.InternalServerError,
+)
+
+
+def with_transient_retries(
+    chat_fn: ChatFn,
+    *,
+    max_attempts: int = 3,
+    initial_wait: float = 1.0,
+) -> ChatFn:
+    """Wrap a ChatFn with tenacity retries for transient OpenRouter errors.
+
+    Non-transient errors (ValueError, TypeError, parsing errors, etc.) are NOT
+    retried. On exhaustion of `max_attempts`, the last exception propagates.
+    The rejection-retry budget is a separate concept owned by the orchestrator —
+    this wrapper does not touch it.
+    """
+    decorator = retry(
+        retry=retry_if_exception_type(_TRANSIENT_EXCEPTIONS),
+        stop=stop_after_attempt(max_attempts),
+        wait=wait_exponential(multiplier=initial_wait),
+        reraise=True,
+    )
+    return decorator(chat_fn)  # type: ignore[return-value]
