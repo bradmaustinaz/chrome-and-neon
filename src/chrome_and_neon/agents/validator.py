@@ -11,6 +11,9 @@ For M5 the validator checks four rule types:
 - rule_contradiction   (citation required)
 - scene_contradiction
 
+M6/C11 adds a fifth category:
+- canon_contradiction  (no rulebook citation — quoted canon text in reason)
+
 `malformed` is reserved for the orchestrator to synthesize when the DM's own
 output can't be parsed — the validator never emits it.
 
@@ -26,6 +29,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
 from chrome_and_neon.rag.query import Citation
 
@@ -46,6 +50,7 @@ class RejectionCategory(StrEnum):
     INVENTED_OUTCOME = "invented_outcome"
     RULE_CONTRADICTION = "rule_contradiction"
     SCENE_CONTRADICTION = "scene_contradiction"
+    CANON_CONTRADICTION = "canon_contradiction"
     MALFORMED = "malformed"
 
 
@@ -69,6 +74,9 @@ class ValidatorRequest(BaseModel):
     player_input: str | None
     dm_narration: str
     rag_context: list[Citation]
+    canon_context: list[MemoryCitation] = Field(default_factory=list)
+
+    model_config = {"arbitrary_types_allowed": True}
 
 
 VALIDATOR_SYSTEM_PROMPT = (
@@ -95,6 +103,12 @@ VALIDATOR_SYSTEM_PROMPT = (
     " chunks. A citation is REQUIRED for this category (the exact book, page,"
     " and section from the chunk you relied on).\n"
     "- scene_contradiction: contradicts the scene description the DM was given.\n"
+    "- canon_contradiction: contradicts a fact established earlier in the campaign."
+    " The user message may include an ESTABLISHED CANON section listing such facts."
+    " If the DM's narration contradicts any listed canon item, emit Fail with"
+    ' category "canon_contradiction" and a reason that quotes the specific'
+    " contradicted fact. No rulebook citation is required for this category --"
+    " canon is cited by its text, not by a page.\n"
     "\n"
     "Otherwise, emit Pass.\n"
     "\n"
@@ -106,7 +120,8 @@ VALIDATOR_SYSTEM_PROMPT = (
     "\n"
     '{"verdict": {"kind": "fail", "category":'
     ' "<one of: meta_break | invented_outcome | rule_contradiction'
-    ' | scene_contradiction>", "reason": "<one sentence>", "citation": null}}\n'
+    ' | scene_contradiction | canon_contradiction>",'
+    ' "reason": "<one sentence>", "citation": null}}\n'
     "\n"
     "or (rule_contradiction only)\n"
     "\n"
@@ -114,6 +129,12 @@ VALIDATOR_SYSTEM_PROMPT = (
     ' "reason": "<one sentence>", "citation": {"text": "<verbatim chunk text>",'
     ' "book": "<book>", "page": <int>, "section": "<section>",'
     ' "chunk_type": "rules", "score": <float>}}}\n'
+    "\n"
+    "or (canon_contradiction)\n"
+    "\n"
+    '{"verdict": {"kind": "fail", "category": "canon_contradiction",'
+    ' "reason": "<one sentence quoting the contradicted canon item>",'
+    ' "citation": null}}\n'
     "\n"
     "No prose, no markdown, no explanation -- JSON only."
 )
@@ -161,9 +182,24 @@ class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
         else:
             rag_block = "(none - no rules were retrieved)"
 
+        # Optional ESTABLISHED CANON block: render only when non-empty.
+        # Omit the section entirely when no canon was retrieved — empty state
+        # is silence, not "(none)", because the validator uses the section's
+        # presence as a signal that canon has been injected at all.
+        canon_section = ""
+        if request.canon_context:
+            canon_lines = [
+                f"{i}. [{c.memory_type}"
+                + (f" scene {c.scene_id}" if c.scene_id is not None else "")
+                + f"] {c.text}"
+                for i, c in enumerate(request.canon_context, start=1)
+            ]
+            canon_section = "ESTABLISHED CANON:\n" + "\n".join(canon_lines) + "\n\n"
+
         user = (
             f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
             f"PLAYER INPUT:\n{player_block}\n\n"
+            f"{canon_section}"
             f"DM NARRATION:\n{request.dm_narration}\n\n"
             f"RETRIEVED RULES:\n{rag_block}\n\n"
             f"Emit your verdict as JSON per the system prompt schema."
