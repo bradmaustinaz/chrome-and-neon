@@ -17,7 +17,7 @@ cp .env.example .env                       # add OPENROUTER_API_KEY
 uv run chrome-and-neon                     # launch TUI
 uv run chrome-and-neon new-campaign <name>
 uv run chrome-and-neon list-campaigns
-uv run chrome-and-neon seed-npc <slug> --name "..." --role <role> --dossier "..."
+uv run chrome-and-neon seed-npc <slug> --name "..." --role <role> --pronouns "she/her" --dossier "..."  # auto-extracts dossier canon
 uv run chrome-and-neon list-npcs
 uv run chrome-and-neon narrate "<scene>" --player "<input>"   # one DM turn (+ any NPC lines the DM delegates)
 uv run chrome-and-neon end-scene                              # flush-summarize + close scene
@@ -64,9 +64,10 @@ Pure Python, zero LLM imports. All Cyberpunk RED mechanics live here:
 Every agent is a Pydantic-typed function. Every request and response has a schema — no free-form JSON parsing.
 
 - `agents/base.py` — `Agent[Req, Resp]` generic base: typed build_messages / parse_response / invoke, chat_fn injected for testability. Exposes `strip_json_fences()` for JSON-mode parsers.
-- `agents/dm.py` — **shipped M2, extended M6/M7.** Narrates scenes, requests checks. Emits a JSON envelope `{narration, delegated_lines[]}`; each delegated line names a seeded NPC slug whose own agent voices the dialog.
-- `agents/validator.py` — **shipped M5.** Checks DM/NPC output against rules engine and canon. Returns `Pass` or `Fail(reason)`; orchestrator re-prompts on fail up to `validator.max_retries` (config/campaign.toml). `speaker_mode` is `"dm"` or `"npc"`; in NPC mode the canon pool additionally includes that NPC's own prior observations. **The player never sees rejected output.**
-- `agents/npc.py` — **shipped M7.** Factory `build_npc_agent(npc, chat_fn, role_defaults)` spawns per-NPC instances. Each call receives the DM's narration + delegation context + the NPC's own character memory; emits `{dialog, stage_direction?, self_observation?}`.
+- `agents/dm.py` — **shipped M2, extended M6/M7/M7.5.** Narrates scenes, requests checks. Emits a JSON envelope `{narration, delegated_lines[]}`; each delegated line names a seeded NPC slug whose own agent voices the dialog. Receives seeded NPC summaries with pronouns; system prompt forbids inventing details about seeded NPCs.
+- `agents/validator.py` — **shipped M5, extended M7/M7.5.** Checks DM/NPC output against rules engine and canon. Returns `Pass` or `Fail(reason)`; orchestrator re-prompts on fail up to `validator.max_retries` (config/campaign.toml). `speaker_mode` is `"dm"` or `"npc"`; in NPC mode the canon pool additionally includes that NPC's own prior observations. Pronoun mismatches + dossier-fact contradictions are `canon_contradiction`. **The player never sees rejected output.**
+- `agents/npc.py` — **shipped M7, extended M7.5.** Factory `build_npc_agent(npc, chat_fn, role_defaults)` spawns per-NPC instances. Each call receives the DM's narration + delegation context + the NPC's own character memory + pronouns; emits `{dialog, stage_direction?, self_observation?}`.
+- `agents/dossier_extractor.py` — **shipped M7.5.** One-shot Sonnet agent called at `seed-npc` time. Extracts identity-level canonical facts from the NPC's dossier prose and writes them to semantic memory so the validator enforces them from turn 1. Identity-only: extracts cyberware, gear, physical traits, history, allegiances, pronouns. Deliberately does NOT extract mannerisms, speech patterns, slang habits, attitudes, or preferences — those are DM/NPC performance at play-time, not canon.
 - `agents/summarizer.py` — **shipped M6, extended M7.** Post-scene, condenses transcript into episodic + semantic + per-NPC memory. Receives `seeded_npcs[]` so it emits `npc_observations.npc_id` values only from the canonical slug set.
 - `orchestrator/run_dm_turn.py` — one DM turn end-to-end: memory query, DM invoke with retry, validator, on pass fan out one `run_npc_turn` per `delegated_line`, then summarizer.
 - `orchestrator/run_npc_turn.py` — one NPC-voiced Turn at the DM's delegation; mirrors the DM retry loop; writes optional `self_observation` to character memory.
@@ -147,6 +148,7 @@ Textual app. Zero game logic — subscribes to orchestrator events, renders. Scr
 - **JSON-mode agents must tolerate markdown fences.** Haiku via OpenRouter wraps its output in ` ```json ... ``` ` roughly 1 in 3 calls despite `response_format={"type":"json_object"}`. Use `agents.base.strip_json_fences` in every JSON-mode `parse_response`. Idempotent on clean JSON. Discovered during M7 smoke.
 - **LLMs hallucinate slugs/IDs from display names.** When an agent must emit a stable identifier (NPC slug, chroma_id, etc.), belt-and-braces: (a) pass the canonical list into the prompt so the model can quote it back, and (b) filter hallucinated values at dispatch time. See `orchestrator.summarize_scene` (seeded_slug_set + supersedes_ids) and `orchestrator.run_dm_turn` (pre-validator delegated_line slug check).
 - **Orchestrator paths that call `chat_fn` directly** (bypassing `agent.invoke()` to retain raw completion text on parse error) must forward `agent.response_format`. Hard-coding `response_format=None` silently drops JSON mode — the model falls back to best-effort prose. Fixed in M7 G13 for the DM path.
+- **Canon is identity-only; performance stays at the play table.** Semantic memory facts should describe physical/factual reality (cyberware, gear, pronouns, history, allegiances, territory) — things where a contradiction would BREAK a scene. They should NOT describe mannerisms, speech patterns, slang habits, emotional tones, attitudes, or preferences — performance flavor belongs in the DM prompt and the NPC's own agent at play time. The validator enforces canon literally, so turning "Rex often says 'choom'" into canon means another NPC can never say 'choom' without triggering a canon_contradiction. See `agents/dossier_extractor.py` for the worked taxonomy; the same discipline applies when hand-writing semantic facts via `memory.semantic.write_fact`.
 
 ## Build milestones
 
@@ -160,27 +162,25 @@ Per-milestone plan files live under `C:\Users\Bradley\.claude\plans\`.
 - **M5** — Validator + retry loop. ✅ shipped.
 - **M6** — Memory layer (episodic / semantic / per-NPC). ✅ shipped.
 - **M7** — NPC agents. ✅ shipped.
+- **M7.5** — Dossier canon + pronouns. ✅ shipped. Closes the dossier-drift and pronoun-drift gaps found in M7 smoke: `NPC.pronouns` is a required structured field; `seed-npc` runs a one-shot Sonnet extractor that writes identity-level facts from the dossier to semantic memory; `memory.semantic.query_by_subjects` is a deterministic metadata fetch that unions into canon_ctx for every turn involving seeded NPCs; validator prompt treats pronoun mismatches + contradicted dossier facts as `canon_contradiction`. Extractor is disciplined to NOT write mannerisms/slang/attitudes as canon (performance belongs at the play table).
 - **M8** — Netrunning + Role abilities. **← next.**
 - **M9** — TUI.
 - **M10** — Character creation + lifepath.
 
 When working on a milestone, do NOT leak scope into later ones. If a refactor you want touches a later-milestone module, stop and plan it separately.
 
-### M7 known gaps (candidate M7.5 / future work)
+### M7 / M7.5 known gaps (candidate future work)
 
-Scope-honest non-goals from the M7 plan, plus live-verify gaps from smoke. Don't silently fix these under an M8 branch — either call them out in a plan or leave them.
+Scope-honest non-goals from the M7/M7.5 plans. Don't silently fix these under an M8 branch — either call them out in a plan or leave them.
 
-- **DM can still voice seeded NPCs inline.** The DM's system prompt instructs it to delegate named-NPC dialog via `delegated_lines`, but the validator does not enforce this (would need fuzzy attribution detection: "is this quoted speech attributable to a seeded NPC?"). Play may show redundant voice from both DM inline + delegated NPC. Tighten if it surfaces.
+- **DM can still voice seeded NPCs inline.** The DM's system prompt instructs it to delegate named-NPC dialog via `delegated_lines`, but the validator does not mechanically enforce this (would need fuzzy attribution detection: "is this quoted speech attributable to a seeded NPC?"). Play may show redundant voice from both DM inline + delegated NPC. Tighten if it surfaces.
 - **No NPC→NPC dialog.** DM can delegate multiple lines per turn to different NPCs, but NPCs don't address each other — all lines are framed as directed at the PC.
 - **No NPC-initiated actions.** NPCs respond only when the DM delegates; they don't drive scenes.
 - **No lazy NPC auto-creation from DM mentions.** `seed-npc` is the only creation path. Summarizer-emitted observations for unseeded slugs are silently dropped at dispatch (intentional — keeps memory clean).
-- **All seeded NPCs visible to the DM every turn.** No per-scene presence tracking; `DMRequest.seeded_npcs` is the full campaign list. Campaigns with many NPCs will bloat the DM prompt.
+- **All seeded NPCs visible to the DM every turn.** No per-scene presence tracking; `DMRequest.seeded_npcs` is the full campaign list. Campaigns with many NPCs will bloat the DM prompt — plus `query_by_subjects` pulls dossier canon for every seeded NPC on every turn. Will need a presence filter at >~30 NPCs.
 - **No NPC retirement / soft-delete** for when an NPC dies or leaves play. `DELETE FROM npc` by hand for now.
-- **Live-verify gaps from M7 smoke** (never exercised against live OpenRouter):
-  - Canon-contradiction rejection for NPC dialog (would require an NPC to contradict dossier/semantic canon).
-  - Multi-NPC delegation in one DM turn (smoke only seeded one NPC).
-  - `NPC.model_override` / `NPC.temperature_override` resolution through `build_npc_agent`.
-  - Cross-turn memory-retrieval quality: does a second Maya turn's `memory_context` reliably surface the prior turn's `self_observation`? (Mechanics verified in unit tests; retrieval relevance in live play is unverified.)
+- **Dossier facts are append-only at seed time.** Re-running `seed-npc` on an existing slug raises `IntegrityError`; there is no `update-npc` command to evolve a dossier or extract new facts mid-campaign. Manual `memory.semantic.write_fact` for now.
+- **Canon-contradiction rejection for NPC dialog not live-verified.** Dossier-fact + pronoun enforcement is smoke-tested on the DM side (deep-m7-v2 verified no Kiroshi/Militech drift, no they/them drift); NPC-side rejection relies on the same validator path but has not been forced into a live rejection.
 
 ## Adding a new agent role
 
