@@ -27,7 +27,7 @@ uv run chrome-and-neon rag-query "<text>" --type rules --type lore --top-k 5
 uv run pytest                              # full suite
 uv run pytest tests/test_combat.py -k crit # single test / pattern
 uv run ruff check . && uv run ruff format .
-uv run mypy src/chrome_and_neon/rules src/chrome_and_neon/state
+uv run mypy src/chrome_and_neon/rules src/chrome_and_neon/state src/chrome_and_neon/memory
 ```
 
 ## Architecture: three layers, one direction
