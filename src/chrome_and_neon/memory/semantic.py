@@ -10,13 +10,13 @@ filter).
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 from datetime import datetime
 
 from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
+from chrome_and_neon.memory._util import embedder_model_name, is_chroma_id_unique_violation
 from chrome_and_neon.memory.ids import make_memory_id
 from chrome_and_neon.memory.query import MemoryCitation, query_semantic
 from chrome_and_neon.memory.store import CampaignMemoryStore
@@ -60,9 +60,10 @@ def write_fact(
         memory_type=MemoryRecordType.SEMANTIC,
         seed_parts=["fact", subject, text_hash],
     )
-    # `IntegrityError` suppression handles the replay case — see the
-    # matching comment in `episodic.write_scene_summary`.
-    with contextlib.suppress(IntegrityError):
+    # `IntegrityError` catch handles the replay case — see the matching
+    # comment in `episodic.write_scene_summary`. Narrow to the chroma_id
+    # UNIQUE violation only.
+    try:
         record_memory_record(
             engine,
             chroma_id=chroma_id,
@@ -77,14 +78,17 @@ def write_fact(
             observation_kind=None,
             npc_id=None,
             text=fact_text,
-            embedding_model=_embedder_model_name(embedder),
+            embedding_model=embedder_model_name(embedder),
         )
+    except IntegrityError as exc:
+        if not is_chroma_id_unique_violation(exc):
+            raise
     [vec] = embedder.embed_batch([fact_text])
     meta: dict[str, object] = {
         "memory_type": MemoryRecordType.SEMANTIC.value,
         "campaign_slug": campaign_slug,
         "created_at_iso": created_at.isoformat(),
-        "embedding_model": _embedder_model_name(embedder),
+        "embedding_model": embedder_model_name(embedder),
         "source_scene_id": source_scene_id,
         "source_turn_id": source_turn_id if source_turn_id is not None else -1,
         "fact_category": fact_category,
@@ -119,6 +123,13 @@ def supersede_fact(
     expand the store's surface area beyond M6's minimum, and we only
     need this once (here). If A9's writer needs it too, promote to a
     public method then.
+
+    Repeat calls with the same `(old_chroma_id, new_chroma_id)` pair are
+    idempotent — SQLite just re-writes the same value, Chroma just
+    re-upserts the same metadata. Repeat calls with a DIFFERENT
+    `new_chroma_id` intentionally overwrite the prior supersede pointer
+    (chain replacement). Chain-walking back to the original is not
+    implemented in M6 (see plan non-goals).
     """
     # SQLite mirror first — if it's missing, raise cleanly before we
     # touch Chroma. Matches the fail-forward ordering used elsewhere.
@@ -162,8 +173,3 @@ def query(
 ) -> list[MemoryCitation]:
     """Semantic fact search — superseded facts filtered out."""
     return query_semantic(text, top_k=top_k, subject=subject, embedder=embedder, store=store)
-
-
-def _embedder_model_name(embedder: Embedder) -> str:
-    model = getattr(embedder, "model", None)
-    return str(model) if model else type(embedder).__name__

@@ -8,13 +8,13 @@ arrive in M7 and will also write here. No NPC table exists in state yet;
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 from datetime import datetime
 
 from sqlalchemy import Engine
 from sqlalchemy.exc import IntegrityError
 
+from chrome_and_neon.memory._util import embedder_model_name, is_chroma_id_unique_violation
 from chrome_and_neon.memory.ids import make_memory_id
 from chrome_and_neon.memory.query import MemoryCitation, query_npc
 from chrome_and_neon.memory.store import CampaignMemoryStore
@@ -51,9 +51,10 @@ def write_observation(
         memory_type=MemoryRecordType.NPC,
         seed_parts=["obs", npc_id, str(scene_id), text_hash],
     )
-    # `IntegrityError` suppression handles the replay case — see the
-    # matching comment in `episodic.write_scene_summary`.
-    with contextlib.suppress(IntegrityError):
+    # `IntegrityError` catch handles the replay case — see the matching
+    # comment in `episodic.write_scene_summary`. Narrow to the chroma_id
+    # UNIQUE violation only.
+    try:
         record_memory_record(
             engine,
             chroma_id=chroma_id,
@@ -68,14 +69,17 @@ def write_observation(
             observation_kind=observation_kind,
             npc_id=npc_id,
             text=observation_text,
-            embedding_model=_embedder_model_name(embedder),
+            embedding_model=embedder_model_name(embedder),
         )
+    except IntegrityError as exc:
+        if not is_chroma_id_unique_violation(exc):
+            raise
     [vec] = embedder.embed_batch([observation_text])
     meta: dict[str, object] = {
         "memory_type": MemoryRecordType.NPC.value,
         "campaign_slug": campaign_slug,
         "created_at_iso": created_at.isoformat(),
-        "embedding_model": _embedder_model_name(embedder),
+        "embedding_model": embedder_model_name(embedder),
         "npc_id": npc_id,
         "scene_id": scene_id,
         "observation_kind": observation_kind,
@@ -99,8 +103,3 @@ def query(
 ) -> list[MemoryCitation]:
     """NPC observation search — filtered by npc_id."""
     return query_npc(text, npc_id, top_k=top_k, embedder=embedder, store=store)
-
-
-def _embedder_model_name(embedder: Embedder) -> str:
-    model = getattr(embedder, "model", None)
-    return str(model) if model else type(embedder).__name__
