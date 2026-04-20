@@ -27,7 +27,7 @@ from chrome_and_neon.state.repo import (
     update_memory_record_superseded,
 )
 
-__all__ = ["query", "supersede_fact", "write_fact"]
+__all__ = ["query", "query_by_subjects", "supersede_fact", "write_fact"]
 
 
 def write_fact(
@@ -173,3 +173,68 @@ def query(
 ) -> list[MemoryCitation]:
     """Semantic fact search — superseded facts filtered out."""
     return query_semantic(text, top_k=top_k, subject=subject, embedder=embedder, store=store)
+
+
+def query_by_subjects(
+    subjects: list[str],
+    *,
+    store: CampaignMemoryStore,
+) -> list[MemoryCitation]:
+    """Metadata-only fetch: all non-superseded semantic facts whose `subject`
+    is in `subjects`.
+
+    Unlike `query(text, subject=...)` which does vector similarity over the
+    text, this is a deterministic metadata filter via Chroma's `get()`. It's
+    the right primitive for "route all facts about these named entities into
+    canon_context" — e.g. every DM turn pulls the dossier facts for every
+    seeded NPC so the DM can't invent details that contradict canon.
+
+    Empty-input fast path: empty list returns empty list (no Chroma roundtrip).
+    """
+    if not subjects:
+        return []
+    # Chroma requires $in for a multi-value metadata match.
+    where: dict[str, object] = (
+        {"subject": subjects[0]}
+        if len(subjects) == 1
+        else {"subject": {"$in": list(subjects)}}
+    )
+    raw = store._semantic.get(
+        where=where,
+        include=["documents", "metadatas"],
+    )
+    ids = raw.get("ids") or []
+    docs = raw.get("documents") or []
+    metas = raw.get("metadatas") or []
+
+    citations: list[MemoryCitation] = []
+    for _id, doc, meta in zip(ids, docs, metas, strict=True):
+        meta = meta or {}
+        if str(meta.get("superseded_by_id", "")) != "":
+            continue
+        subject_val = meta.get("subject")
+        citations.append(
+            MemoryCitation(
+                text=str(doc),
+                memory_type=MemoryRecordType.SEMANTIC.value,
+                chroma_id=str(_id),
+                scene_id=_maybe_scene_id(meta.get("source_scene_id")),
+                turn_id_first=None,
+                turn_id_last=None,
+                subject=str(subject_val) if subject_val else None,
+                created_at_iso=str(meta.get("created_at_iso", "")),
+                score=1.0,  # exact metadata match, not a similarity score
+            )
+        )
+    return citations
+
+
+def _maybe_scene_id(v: object) -> int | None:
+    """Map the -1 sentinel (or missing) to None; else coerce to int."""
+    if v is None:
+        return None
+    try:
+        iv = int(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return None if iv == -1 else iv

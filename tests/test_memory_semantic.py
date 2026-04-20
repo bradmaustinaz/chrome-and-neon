@@ -315,3 +315,116 @@ class TestQuery:
             assert cites[0].text == "Maya Chen runs the ripperdoc clinic."
         finally:
             engine.dispose()
+
+
+class TestQueryBySubjects:
+    """M7.5: metadata-only retrieval by exact subject match.
+
+    Unlike `query(text, subject=...)` which still requires vector similarity,
+    `query_by_subjects(subjects)` is a deterministic metadata fetch so dossier
+    facts flow into canon regardless of how the scene text seeds retrieval.
+    """
+
+    def _seed(self, tmp_path: Path) -> tuple[object, CampaignMemoryStore, StubEmbedder]:
+        create_campaign(tmp_path, name=NAME)
+        engine = open_engine(tmp_path, SLUG)
+        store = CampaignMemoryStore.open(tmp_path, SLUG)
+        embedder = StubEmbedder(dim=16)
+        return engine, store, embedder
+
+    def test_returns_all_facts_for_single_subject(self, tmp_path: Path) -> None:
+        engine, store, embedder = self._seed(tmp_path)
+        try:
+            for text in (
+                "Maya Chen has a Militech cyberarm.",
+                "Maya Chen works out of The Afterlife.",
+                "Maya Chen uses she/her pronouns.",
+            ):
+                semantic.write_fact(
+                    engine=engine, store=store, embedder=embedder,
+                    campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                    subject="Maya Chen", fact_category="npc",
+                    fact_text=text, created_at=_fixed_ts(),
+                )
+            semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                subject="Kai Rho", fact_category="npc",
+                fact_text="Kai Rho is 17 and lives in the Watson stacks.",
+                created_at=_fixed_ts(),
+            )
+            cites = semantic.query_by_subjects(["Maya Chen"], store=store)
+            texts = {c.text for c in cites}
+            assert len(cites) == 3
+            assert "Maya Chen has a Militech cyberarm." in texts
+            assert "Maya Chen works out of The Afterlife." in texts
+            assert "Maya Chen uses she/her pronouns." in texts
+        finally:
+            engine.dispose()
+
+    def test_returns_union_across_multiple_subjects(self, tmp_path: Path) -> None:
+        engine, store, embedder = self._seed(tmp_path)
+        try:
+            semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                subject="Maya Chen", fact_category="npc",
+                fact_text="Maya fact.", created_at=_fixed_ts(),
+            )
+            semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                subject="Kai Rho", fact_category="npc",
+                fact_text="Kai fact.", created_at=_fixed_ts(),
+            )
+            semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                subject="Night City", fact_category="location",
+                fact_text="NC fact.", created_at=_fixed_ts(),
+            )
+            cites = semantic.query_by_subjects(["Maya Chen", "Kai Rho"], store=store)
+            texts = {c.text for c in cites}
+            assert texts == {"Maya fact.", "Kai fact."}
+        finally:
+            engine.dispose()
+
+    def test_returns_empty_for_unseeded_subjects(self, tmp_path: Path) -> None:
+        engine, store, embedder = self._seed(tmp_path)
+        try:
+            cites = semantic.query_by_subjects(["Nobody"], store=store)
+            assert cites == []
+        finally:
+            engine.dispose()
+
+    def test_empty_input_returns_empty(self, tmp_path: Path) -> None:
+        engine, store, _ = self._seed(tmp_path)
+        try:
+            assert semantic.query_by_subjects([], store=store) == []
+        finally:
+            engine.dispose()
+
+    def test_filters_out_superseded_facts(self, tmp_path: Path) -> None:
+        engine, store, embedder = self._seed(tmp_path)
+        try:
+            old_id = semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=1, source_turn_id=None,
+                subject="Maya Chen", fact_category="npc",
+                fact_text="Maya lives in Heywood.", created_at=_fixed_ts(),
+            )
+            new_id = semantic.write_fact(
+                engine=engine, store=store, embedder=embedder,
+                campaign_slug=SLUG, source_scene_id=2, source_turn_id=None,
+                subject="Maya Chen", fact_category="npc",
+                fact_text="Maya lives in Watson.", created_at=_fixed_ts(),
+            )
+            semantic.supersede_fact(
+                engine=engine, store=store,
+                old_chroma_id=old_id, new_chroma_id=new_id,
+            )
+            cites = semantic.query_by_subjects(["Maya Chen"], store=store)
+            assert len(cites) == 1
+            assert cites[0].text == "Maya lives in Watson."
+        finally:
+            engine.dispose()
