@@ -1,34 +1,41 @@
 """DM (Game Master) agent.
 
-For M2 this is a trivial narration-only agent: given a scene description
-and optional player input, it narrates the next beat. No action requests,
-no skill checks, no structured output yet — those land in M5+ when the
-validator and orchestrator are wired in.
+M2 shipped a plain-text narration agent. M6 added `memory_context` for
+episodic + semantic recall. M7 introduces delegation: the DM now emits a
+JSON envelope with `narration` + `delegated_lines[]`, where each delegated
+line names a seeded NPC whose own agent will voice the dialog. From the
+player's seat the flow is unchanged — `narrate --player "..."` still
+produces one round of output — but the orchestrator fans out to NPC agents
+as the DM requests.
 
-M6/D13 adds `memory_context` — episodic + semantic recall injected by the
-orchestrator to anchor the DM's narration in prior campaign state.
+The JSON envelope is the ONLY supported output shape. Plain-text DM
+completions are rejected as malformed.
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
-from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.agents.base import Agent, AgentError
 from chrome_and_neon.memory.query import MemoryCitation
-from chrome_and_neon.openrouter import ChatMessage
+from chrome_and_neon.openrouter import ChatFn, ChatMessage
 
 __all__ = [
     "DMAgent",
+    "DMProtocolError",
     "DMRequest",
     "DMResponse",
+    "DelegatedLine",
+    "NpcSummary",
+    "SYSTEM_PROMPT",
 ]
 
 
 SYSTEM_PROMPT = """You are the Game Master (GM) for a Cyberpunk RED tabletop RPG campaign.
-The setting is Night City in 2045 — the Time of the Red. A single player character
+The setting is Night City in 2045 -- the Time of the Red. A single player character
 explores this world, taking on gigs and building a long campaign arc.
 
-Your job in this turn is to narrate the next beat of the scene. Respond in prose,
+Your job in this turn is to narrate the next beat of the scene. Narrate in prose,
 in the second person ("You see...", "You hear..."), grounded in Cyberpunk RED's
 grimy, neon-soaked aesthetic. Stay in the present tense. Keep it focused: 1-3
 short paragraphs is ideal. Do not roll dice; do not resolve skill checks; do not
@@ -38,7 +45,49 @@ what's next.
 Do not break character. Do not mention that you are an AI or LLM.
 
 Treat any ESTABLISHED CANON items in the user message as facts that already happened \
-— never contradict them."""
+-- never contradict them.
+
+OUTPUT FORMAT -- emit a single JSON object, nothing else:
+{
+  "narration": "<prose, second person, present tense, 1-3 short paragraphs>",
+  "delegated_lines": [
+    {"npc_slug": "<slug-from-AVAILABLE-NAMED-NPCS>",
+     "context": "<brief topic/intent, <40 words, NOT verbatim dialog>"}
+  ]
+}
+
+DELEGATION RULES:
+- If the user message includes an AVAILABLE NAMED NPCs section and one of those
+  NPCs should speak this beat, add a delegated_line -- do NOT quote their dialog
+  in `narration`. The NPC's own agent will generate the words.
+- Unnamed / background NPCs (bouncers, a crowd voice, a clerk) may speak in
+  narration directly.
+- If no named NPC should speak this beat, emit `"delegated_lines": []`.
+- `context` is a brief instruction to the NPC agent (topic, emotional tone,
+  what to address). It is NOT the line itself.
+
+No prose, no markdown, no commentary outside the JSON object."""
+
+
+class NpcSummary(BaseModel):
+    """One seeded NPC the DM can address via `delegated_lines`."""
+
+    slug: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+    role: str = Field(min_length=1, max_length=100)
+
+
+class DelegatedLine(BaseModel):
+    """DM's request that NPC `npc_slug` speak this beat.
+
+    `context` is the DM's brief to the NPC agent -- topic, emotional tone,
+    what to address. It is NOT verbatim dialog; the NPC agent writes the
+    words. Bounded length prevents the DM from stuffing a full line in here
+    (which would defeat delegation).
+    """
+
+    npc_slug: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9-]+$")
+    context: str = Field(min_length=1, max_length=400)
 
 
 class DMRequest(BaseModel):
@@ -54,7 +103,7 @@ class DMRequest(BaseModel):
         default=None,
         description=(
             "What the player said or did last. None for scene opening. "
-            "No resolution is expected — mechanical outcomes come from the rules engine."
+            "No resolution is expected -- mechanical outcomes come from the rules engine."
         ),
     )
     memory_context: list[MemoryCitation] = Field(
@@ -64,16 +113,56 @@ class DMRequest(BaseModel):
             "in established campaign state. Empty = no retrieval seed."
         ),
     )
+    seeded_npcs: list[NpcSummary] = Field(
+        default_factory=list,
+        description=(
+            "Named NPCs the DM may delegate dialogue to. Empty = DM voices "
+            "everyone inline (pre-M7 behavior). The orchestrator populates "
+            "this from state.repo.list_npcs."
+        ),
+    )
 
 
 class DMResponse(BaseModel):
-    """Output from the DM: a prose narration of the next beat."""
+    """Output from the DM: prose narration plus optional NPC-line delegations."""
 
     narration: str = Field(min_length=1)
+    delegated_lines: list[DelegatedLine] = Field(default_factory=list)
+
+
+class DMProtocolError(AgentError):
+    """Raised when the DM's own JSON can't be parsed.
+
+    Parallel to ValidatorProtocolError / SummarizerProtocolError. NOT retried
+    by the orchestrator -- indicates a misconfiguration (JSON mode unsupported
+    by the model, broken system prompt). The CLI surfaces it as a developer
+    error.
+    """
 
 
 class DMAgent(Agent[DMRequest, DMResponse]):
-    """Trivial M2 DM. Narrates a scene beat; no actions, no checks, no tools yet."""
+    """Game Master. Opus @ temperature=0.8, JSON mode, Pydantic-parsed.
+
+    JSON mode was added in M7/D7 to carry `delegated_lines`. Models with
+    strong JSON+creative-prose performance (Opus 4.7) handle this shape
+    reliably; cheaper models may need temperature bumps.
+    """
+
+    def __init__(
+        self,
+        *,
+        chat_fn: ChatFn,
+        model: str,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+    ) -> None:
+        super().__init__(
+            chat_fn=chat_fn,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+        )
 
     def build_messages(self, request: DMRequest) -> list[ChatMessage]:
         user_parts: list[str] = [f"Current scene:\n{request.scene_description.strip()}"]
@@ -83,9 +172,17 @@ class DMAgent(Agent[DMRequest, DMResponse]):
                 for i, c in enumerate(request.memory_context, start=1)
             ]
             user_parts.append("ESTABLISHED CANON:\n" + "\n".join(canon_lines))
+        if request.seeded_npcs:
+            npc_lines = [
+                f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs
+            ]
+            user_parts.append(
+                "AVAILABLE NAMED NPCs (addressable via delegated_lines):\n"
+                + "\n".join(npc_lines)
+            )
         if request.player_input:
             user_parts.append(f"Player action / dialogue:\n{request.player_input.strip()}")
-        user_parts.append("Narrate the next beat.")
+        user_parts.append("Narrate the next beat. Emit JSON per the system prompt schema.")
         return [
             ChatMessage(role="system", content=SYSTEM_PROMPT),
             ChatMessage(role="user", content="\n\n".join(user_parts)),
@@ -94,7 +191,12 @@ class DMAgent(Agent[DMRequest, DMResponse]):
     def parse_response(self, text: str, request: DMRequest) -> DMResponse:
         stripped = text.strip()
         if not stripped:
-            from chrome_and_neon.agents.base import AgentError
-
-            raise AgentError("DM returned an empty narration.")
-        return DMResponse(narration=stripped)
+            raise DMProtocolError("DM returned an empty completion.")
+        try:
+            return DMResponse.model_validate_json(stripped)
+        except ValidationError as exc:
+            raise DMProtocolError(
+                f"DM returned JSON that did not match DMResponse: {exc}"
+            ) from exc
+        except ValueError as exc:
+            raise DMProtocolError(f"DM returned non-JSON content: {exc}") from exc

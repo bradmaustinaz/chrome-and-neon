@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
-from chrome_and_neon.agents.base import AgentError
-from chrome_and_neon.agents.dm import SYSTEM_PROMPT, DMAgent, DMRequest
+from chrome_and_neon.agents.dm import (
+    SYSTEM_PROMPT,
+    DMAgent,
+    DMProtocolError,
+    DMRequest,
+    DMResponse,
+    NpcSummary,
+)
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 
@@ -13,6 +21,7 @@ from chrome_and_neon.openrouter import ChatMessage, ChatResponse
 class _FakeChat:
     def __init__(self, content: str) -> None:
         self.content = content
+        self.response_format_seen: dict[str, object] | None = None
 
     def __call__(
         self,
@@ -23,7 +32,15 @@ class _FakeChat:
         max_tokens: int | None = None,
         response_format: dict[str, object] | None = None,
     ) -> ChatResponse:
+        self.response_format_seen = response_format
         return ChatResponse(content=self.content, model=model)
+
+
+def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
+    """Build the JSON envelope a real DM would emit."""
+    return json.dumps(
+        {"narration": narration, "delegated_lines": delegated_lines or []}
+    )
 
 
 def test_dm_build_messages_uses_system_prompt() -> None:
@@ -52,21 +69,26 @@ def test_dm_build_messages_includes_player_input() -> None:
 
 
 def test_dm_invoke_returns_narration() -> None:
-    agent = DMAgent(chat_fn=_FakeChat("The neon flickers..."), model="m")
+    agent = DMAgent(chat_fn=_FakeChat(_dm_json("The neon flickers...")), model="m")
     result = agent.invoke(DMRequest(scene_description="Open."))
+    assert isinstance(result, DMResponse)
     assert result.narration == "The neon flickers..."
+    assert result.delegated_lines == []
 
 
-def test_dm_strips_whitespace() -> None:
-    agent = DMAgent(chat_fn=_FakeChat("  \n  Dark alley.  \n  "), model="m")
+def test_dm_invoke_parses_delegated_lines() -> None:
+    payload = _dm_json(
+        "You step into the rain-slick alley.",
+        delegated_lines=[
+            {"npc_slug": "maya", "context": "Maya greets the PC warily."},
+        ],
+    )
+    agent = DMAgent(chat_fn=_FakeChat(payload), model="m")
     result = agent.invoke(DMRequest(scene_description="x"))
-    assert result.narration == "Dark alley."
-
-
-def test_dm_rejects_empty_narration() -> None:
-    agent = DMAgent(chat_fn=_FakeChat("   "), model="m")
-    with pytest.raises(AgentError):
-        agent.invoke(DMRequest(scene_description="x"))
+    assert result.narration == "You step into the rain-slick alley."
+    assert len(result.delegated_lines) == 1
+    assert result.delegated_lines[0].npc_slug == "maya"
+    assert result.delegated_lines[0].context == "Maya greets the PC warily."
 
 
 def test_dm_request_rejects_empty_scene() -> None:
@@ -77,7 +99,58 @@ def test_dm_request_rejects_empty_scene() -> None:
 
 
 # ---------------------------------------------------------------------------
-# D13 — memory_context rendering
+# JSON protocol errors
+# ---------------------------------------------------------------------------
+
+
+def test_dm_rejects_empty_completion() -> None:
+    agent = DMAgent(chat_fn=_FakeChat("   "), model="m")
+    with pytest.raises(DMProtocolError):
+        agent.invoke(DMRequest(scene_description="x"))
+
+
+def test_dm_rejects_non_json_completion() -> None:
+    agent = DMAgent(chat_fn=_FakeChat("Just plain text, no JSON."), model="m")
+    with pytest.raises(DMProtocolError):
+        agent.invoke(DMRequest(scene_description="x"))
+
+
+def test_dm_rejects_json_missing_narration() -> None:
+    agent = DMAgent(chat_fn=_FakeChat('{"delegated_lines": []}'), model="m")
+    with pytest.raises(DMProtocolError):
+        agent.invoke(DMRequest(scene_description="x"))
+
+
+def test_dm_rejects_json_with_empty_narration() -> None:
+    agent = DMAgent(
+        chat_fn=_FakeChat('{"narration": "", "delegated_lines": []}'), model="m"
+    )
+    with pytest.raises(DMProtocolError):
+        agent.invoke(DMRequest(scene_description="x"))
+
+
+def test_dm_rejects_delegated_line_with_bad_slug() -> None:
+    payload = json.dumps(
+        {
+            "narration": "x",
+            "delegated_lines": [
+                {"npc_slug": "Maya", "context": "uppercase slug not allowed"}
+            ],
+        }
+    )
+    agent = DMAgent(chat_fn=_FakeChat(payload), model="m")
+    with pytest.raises(DMProtocolError):
+        agent.invoke(DMRequest(scene_description="x"))
+
+
+def test_dm_uses_json_response_format() -> None:
+    chat = _FakeChat(_dm_json("x"))
+    DMAgent(chat_fn=chat, model="m").invoke(DMRequest(scene_description="x"))
+    assert chat.response_format_seen == {"type": "json_object"}
+
+
+# ---------------------------------------------------------------------------
+# memory_context rendering
 # ---------------------------------------------------------------------------
 
 
@@ -115,3 +188,34 @@ def test_build_messages_omits_canon_block_when_empty() -> None:
     agent = DMAgent(chat_fn=_FakeChat(""), model="m")
     msgs = agent.build_messages(DMRequest(scene_description="Alley."))
     assert "ESTABLISHED CANON:" not in msgs[1].content
+
+
+# ---------------------------------------------------------------------------
+# seeded_npcs rendering (M7 D7)
+# ---------------------------------------------------------------------------
+
+
+def test_build_messages_renders_available_npcs_when_seeded() -> None:
+    agent = DMAgent(chat_fn=_FakeChat(""), model="m")
+    req = DMRequest(
+        scene_description="At The Afterlife.",
+        seeded_npcs=[
+            NpcSummary(slug="maya", name="Maya Luxembourg", role="fixer"),
+            NpcSummary(slug="rex", name="Rex Chen", role="solo"),
+        ],
+    )
+    msgs = agent.build_messages(req)
+    user = msgs[1].content
+    assert "AVAILABLE NAMED NPCs" in user
+    assert "- maya" in user
+    assert "Maya Luxembourg" in user
+    assert "fixer" in user
+    assert "- rex" in user
+    assert "Rex Chen" in user
+    assert "solo" in user
+
+
+def test_build_messages_omits_available_npcs_block_when_empty() -> None:
+    agent = DMAgent(chat_fn=_FakeChat(""), model="m")
+    msgs = agent.build_messages(DMRequest(scene_description="Alley."))
+    assert "AVAILABLE NAMED NPCs" not in msgs[1].content

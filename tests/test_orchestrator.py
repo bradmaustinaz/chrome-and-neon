@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+
+def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
+    """DM JSON envelope helper for scripted chat fakes (M7 D7)."""
+    return json.dumps(
+        {"narration": narration, "delegated_lines": delegated_lines or []}
+    )
 from sqlalchemy import Engine
 from sqlmodel import Session as SASession
 from sqlmodel import select
@@ -102,7 +110,7 @@ def _stub_rag_query(text: str, *, chunk_types: list[str], top_k: int) -> list[Ci
 def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The neon stutters."])
+        dm_chat = _ScriptedChat([_dm_json("The neon stutters.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
@@ -149,7 +157,9 @@ def _fail_json(category: str, reason: str, citation: Citation | None = None) -> 
 def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["You hit for 7.", "The goon grunts."])
+        dm_chat = _ScriptedChat(
+            [_dm_json("You hit for 7."), _dm_json("The goon grunts.")]
+        )
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "You asserted a hit without a roll."),
@@ -191,7 +201,7 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 ) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["You hit.", "The goon grunts."])
+        dm_chat = _ScriptedChat([_dm_json("You hit."), _dm_json("The goon grunts.")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "Asserted a hit."),
@@ -233,7 +243,9 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["a", "b", "c", "d"])
+        dm_chat = _ScriptedChat(
+            [_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")]
+        )
         val_chat = _ScriptedChat([_fail_json("meta_break", f"r{i}") for i in range(4)])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -274,7 +286,9 @@ def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> N
 def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["a", "b", "c", "d"])
+        dm_chat = _ScriptedChat(
+            [_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")]
+        )
         val_chat = _ScriptedChat(
             [
                 _fail_json("meta_break", "r1"),
@@ -318,7 +332,10 @@ def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
         # First DM call returns whitespace -> DMAgent.parse_response raises AgentError.
         # Orchestrator should record a MALFORMED attempt and retry.
         # Second DM call returns real content; validator passes.
-        dm_chat = _ScriptedChat(["   ", "The rain falls."])
+        # First DM call returns whitespace -> DMAgent.parse_response raises
+        # DMProtocolError (subclass of AgentError). Orchestrator records a
+        # MALFORMED attempt and retries. Second DM emits a valid JSON envelope.
+        dm_chat = _ScriptedChat(["   ", _dm_json("The rain falls.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -375,7 +392,7 @@ def test_run_dm_turn_accepts_memory_query_and_injects_context(tmp_path: Path) ->
     """When `memory_query` is supplied, the DM sees episodic+semantic in the user block."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The alley narrows."])
+        dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -429,7 +446,7 @@ def test_run_dm_turn_passes_canon_context_to_validator(
     """Validator receives semantic-only canon, NOT the combined episodic+semantic."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The alley narrows."])
+        dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -484,7 +501,7 @@ def test_run_dm_turn_calls_summarizer_when_configured(
     """When summarizer deps are present, maybe_summarize_scene is called post-pass."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["A beat."])
+        dm_chat = _ScriptedChat([_dm_json("A beat.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -538,7 +555,7 @@ def test_run_dm_turn_skips_summarizer_when_not_configured(
     """Without all three summarizer deps, maybe_summarize_scene is NOT called."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["A beat."])
+        dm_chat = _ScriptedChat([_dm_json("A beat.")])
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -573,7 +590,7 @@ def test_run_dm_turn_records_turn_with_real_token_counts(tmp_path: Path) -> None
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(
-            ["A beat."],
+            [_dm_json("A beat.")],
             usage=[(100, 200, "stop")],
         )
         val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])

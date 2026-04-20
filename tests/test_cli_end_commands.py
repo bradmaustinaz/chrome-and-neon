@@ -93,31 +93,44 @@ def _build_chat_fake(
     summarizer_json: str | None,
     dm_tokens: int,
 ):
-    """Route by response_format:
+    """Route by system-prompt content (M7 D7 — DM moved to JSON mode).
 
-    - No response_format -> DM prose.
-    - response_format={"type":"json_object"} -> first call is validator,
-      subsequent JSON calls are summarizer.
+    - "Game Master" -> DM (JSON envelope with narration + empty delegated_lines).
+    - "silent referee" -> validator.
+    - anything else -> summarizer.
     """
-    call_state = {"json_calls": 0, "dm_calls": 0}
+    import json as _json
+
+    from chrome_and_neon.openrouter import ChatMessage
+
+    call_state = {
+        "dm_calls": 0,
+        "validator_calls": 0,
+        "summarizer_calls": 0,
+    }
     verdict = (
         '{"verdict":{"kind":"pass"}}'
         if validator_pass
         else '{"verdict":{"kind":"fail","category":"meta_break","reason":"x","citation":null}}'
     )
+    dm_envelope = _json.dumps({"narration": dm_narration, "delegated_lines": []})
 
     def _fake(**kwargs: object) -> ChatResponse:
         model = str(kwargs["model"])
-        response_format = kwargs.get("response_format")
-        if response_format == {"type": "json_object"}:
-            call_state["json_calls"] += 1
-            if call_state["json_calls"] == 1:
-                return _chat_response(verdict, model=model)
-            if summarizer_json is None:
-                raise AssertionError("summarizer was called but no summarizer_json provided")
-            return _chat_response(summarizer_json, model=model)
-        call_state["dm_calls"] += 1
-        return _chat_response(dm_narration, model=model, tokens=dm_tokens)
+        messages: list[ChatMessage] = kwargs.get("messages", [])  # type: ignore[assignment]
+        system_content = next(
+            (m.content for m in messages if m.role == "system"), ""
+        )
+        if "Game Master" in system_content:
+            call_state["dm_calls"] += 1
+            return _chat_response(dm_envelope, model=model, tokens=dm_tokens)
+        if "silent referee" in system_content:
+            call_state["validator_calls"] += 1
+            return _chat_response(verdict, model=model)
+        call_state["summarizer_calls"] += 1
+        if summarizer_json is None:
+            raise AssertionError("summarizer was called but no summarizer_json provided")
+        return _chat_response(summarizer_json, model=model)
 
     _fake.call_state = call_state  # type: ignore[attr-defined]
     return _fake
@@ -183,7 +196,8 @@ def test_end_scene_flushes_below_threshold_turns(data_env: Path) -> None:
     with patch.object(OpenRouterClient, "chat", new=lambda self, **kw: narrate_fake(**kw)):
         result = runner.invoke(app, ["narrate", "An alley.", "--campaign", "neon-dreams"])
     assert result.exit_code == 0, result.output
-    assert narrate_fake.call_state["json_calls"] == 1  # validator only
+    assert narrate_fake.call_state["validator_calls"] == 1
+    assert narrate_fake.call_state["summarizer_calls"] == 0  # below threshold
 
     # Sanity: one turn exists, unsummarized.
     engine = open_engine(data_env, "neon-dreams")
@@ -247,7 +261,8 @@ def test_end_scene_with_no_unsummarized_turns_just_closes(data_env: Path) -> Non
         result = runner.invoke(app, ["narrate", "An alley.", "--campaign", "neon-dreams"])
     assert result.exit_code == 0, result.output
     # One validator call + one summarizer call.
-    assert narrate_fake.call_state["json_calls"] == 2
+    assert narrate_fake.call_state["validator_calls"] == 1
+    assert narrate_fake.call_state["summarizer_calls"] == 1
 
     # Phase 2: end-scene — no turns to flush, should close without LLM calls.
     def _fail_on_any_chat(**kwargs: object) -> ChatResponse:

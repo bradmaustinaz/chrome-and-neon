@@ -12,7 +12,13 @@ This is the plan-specified integration test for C11 + D13.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+
+def _dm_json(narration: str) -> str:
+    """DM JSON envelope helper (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": []})
 
 from sqlmodel import Session as SASession
 from sqlmodel import select
@@ -76,8 +82,8 @@ def test_dm_contradicting_canon_is_rejected_with_canon_contradiction(tmp_path: P
         # DM: first attempt contradicts canon; second attempt is clean.
         dm_chat = _ScriptedChat(
             [
-                "Maya cracks her knuckles with both hands as she steps forward.",
-                "Maya's chrome arm clicks as she steps forward.",
+                _dm_json("Maya cracks her knuckles with both hands as she steps forward."),
+                _dm_json("Maya's chrome arm clicks as she steps forward."),
             ]
         )
         # Validator: first attempt -> fail (canon_contradiction). Second -> pass.
