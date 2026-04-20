@@ -93,8 +93,7 @@ class OllamaEmbedder:
             return []
         if self.max_input_chars > 0:
             texts = [
-                t if len(t) <= self.max_input_chars else t[: self.max_input_chars]
-                for t in texts
+                t if len(t) <= self.max_input_chars else t[: self.max_input_chars] for t in texts
             ]
         out: list[list[float]] = []
         for i in range(0, len(texts), self.batch_size):
