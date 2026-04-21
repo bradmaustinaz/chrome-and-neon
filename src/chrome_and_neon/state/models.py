@@ -180,6 +180,14 @@ class NPC(SQLModel, table=True):
     model_override: str | None = Field(default=None, max_length=200)
     temperature_override: float | None = Field(default=None)
     created_at: datetime = Field(default_factory=utcnow)
+    # M7.5 N+: soft-delete for NPCs who have died or left play. Set via
+    # `state.repo.retire_npc(slug)`. Retired NPCs are excluded from
+    # `list_npcs()` by default (and thus from DMRequest.seeded_npcs +
+    # summarizer seeded_slug_set), but their semantic-memory canon stays
+    # intact -- "Rex lost his arm in the 4th Corp War" is still true after
+    # Rex dies, future narration may still reference him in past tense.
+    # Use `unretire_npc(slug)` to reverse (clone, body-double, etc.).
+    retired_at: datetime | None = Field(default=None, index=True)
 
 
 class MemoryRecord(SQLModel, table=True):

@@ -102,6 +102,7 @@ class TestNPC:
             "personality_notes",
             "dossier_text",
             "model_override",
+            "retired_at",
             "temperature_override",
             "created_at",
         }

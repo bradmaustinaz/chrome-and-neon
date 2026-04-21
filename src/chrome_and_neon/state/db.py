@@ -113,6 +113,11 @@ def init_db(engine: Engine) -> None:
             # write-path default so there's no schema-layer NULL drift.
             if "personality_notes" not in npc_columns:
                 conn.execute(text("ALTER TABLE npc ADD COLUMN personality_notes VARCHAR(800)"))
+            # M7.5 N+: soft-delete column for NPCs who have died or left
+            # play. DATETIME matches what create_all emits for a
+            # `datetime | None = Field(default=None, index=True)` on SQLite.
+            if "retired_at" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN retired_at DATETIME"))
 
         # M7.5 N: tracing + validator-reasoning columns.
         # Turn.trace_path records the per-turn JSONL trace file location.

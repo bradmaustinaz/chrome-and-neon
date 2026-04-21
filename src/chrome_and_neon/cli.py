@@ -75,6 +75,12 @@ def _build_memory_stack(
     )
     memory_store = CampaignMemoryStore.open(data_dir, slug)
     engine = open_engine(data_dir, slug)
+    # Auto-apply additive migrations (idempotent). Existing campaigns
+    # created under older schemas pick up new columns here -- otherwise
+    # `retired_at`, `trace_path`, etc. would be missing and queries fail.
+    from chrome_and_neon.state.db import init_db
+
+    init_db(engine)
     return engine, memory_store, embedder, summarizer_agent
 
 
@@ -476,6 +482,11 @@ def list_npcs_cmd(
     campaign: str | None = typer.Option(
         None, "--campaign", help="Campaign slug; defaults to the active campaign."
     ),
+    include_retired: bool = typer.Option(
+        False,
+        "--all",
+        help="Include retired NPCs in the listing (retired ones show with [retired] suffix).",
+    ),
 ) -> None:
     """List the NPCs seeded in this campaign, ordered by slug."""
     from chrome_and_neon.config import Settings
@@ -492,7 +503,10 @@ def list_npcs_cmd(
     campaign_slug = _resolve_campaign_slug(settings, campaign)
     engine = open_engine(data_dir, campaign_slug)
     try:
-        npcs = list_npcs(engine)
+        from chrome_and_neon.state.db import init_db
+
+        init_db(engine)  # idempotent; applies additive migrations to legacy campaigns
+        npcs = list_npcs(engine, include_retired=include_retired)
     finally:
         engine.dispose()
 
@@ -500,7 +514,86 @@ def list_npcs_cmd(
         typer.echo("No NPCs seeded yet. Use `seed-npc <slug> --name ... --role ...`.")
         return
     for npc in npcs:
-        typer.echo(f"  {npc.slug:<20} {npc.name:<30} {npc.role}")
+        suffix = " [retired]" if npc.retired_at is not None else ""
+        typer.echo(f"  {npc.slug:<20} {npc.name:<30} {npc.role}{suffix}")
+
+
+@app.command("retire-npc")
+def retire_npc_cmd(
+    slug: str = typer.Argument(..., help="NPC slug to retire."),
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Soft-delete an NPC (death, exit-from-play, disappearance).
+
+    Retired NPCs stop appearing in the DM's AVAILABLE NAMED NPCs block,
+    so the DM can't delegate lines to them. Their canonical facts stay
+    in semantic memory -- future narration can still reference them in
+    past tense. Use `unretire-npc` to reverse.
+    """
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import open_engine
+    from chrome_and_neon.state.repo import retire_npc
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    campaign_slug = _resolve_campaign_slug(settings, campaign)
+    engine = open_engine(data_dir, campaign_slug)
+    try:
+        from chrome_and_neon.state.db import init_db
+
+        init_db(engine)  # idempotent migration apply
+        try:
+            npc = retire_npc(engine, slug)
+        except ValueError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            sys.exit(1)
+    finally:
+        engine.dispose()
+
+    typer.echo(f"Retired NPC '{npc.slug}' ({npc.name}). Canon facts preserved.")
+
+
+@app.command("unretire-npc")
+def unretire_npc_cmd(
+    slug: str = typer.Argument(..., help="NPC slug to unretire."),
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Restore a retired NPC to active play (retcon, resurrection, clone, etc.)."""
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.state.db import open_engine
+    from chrome_and_neon.state.repo import unretire_npc
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    campaign_slug = _resolve_campaign_slug(settings, campaign)
+    engine = open_engine(data_dir, campaign_slug)
+    try:
+        from chrome_and_neon.state.db import init_db
+
+        init_db(engine)  # idempotent migration apply
+        try:
+            npc = unretire_npc(engine, slug)
+        except ValueError as exc:
+            typer.secho(str(exc), fg=typer.colors.RED, err=True)
+            sys.exit(1)
+    finally:
+        engine.dispose()
+
+    typer.echo(f"Unretired NPC '{npc.slug}' ({npc.name}). Back in play.")
 
 
 @app.command("list-campaigns")

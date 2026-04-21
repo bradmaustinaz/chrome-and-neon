@@ -18,7 +18,9 @@ uv run chrome-and-neon                     # launch TUI
 uv run chrome-and-neon new-campaign <name>
 uv run chrome-and-neon list-campaigns
 uv run chrome-and-neon seed-npc <slug> --name "..." --role <role> --pronouns "she/her" --dossier "..."  # auto-extracts dossier canon
-uv run chrome-and-neon list-npcs
+uv run chrome-and-neon list-npcs [--all]                      # --all includes retired
+uv run chrome-and-neon retire-npc <slug>                      # soft-delete (NPC died / left play); canon preserved
+uv run chrome-and-neon unretire-npc <slug>                    # reverse (retcon / clone / body-double)
 uv run chrome-and-neon narrate "<scene>" --player "<input>"   # one DM turn (+ any NPC lines the DM delegates)
 uv run chrome-and-neon end-scene                              # flush-summarize + close scene
 uv run chrome-and-neon end-session                            # cascade end-scene, close session
@@ -206,8 +208,8 @@ Scope-honest non-goals from the M7/M7.5/M7.5 N plans. Don't silently fix these u
 - **NPC actions happen only within DM-delegated turns.** The DM owns scene pacing; there is no autonomous NPC tick between DM turns. Within a delegated turn, NPCs can fully initiate actions and dialog (greet, reveal, respond, mutter to themselves). If a multi-beat NPC exchange should continue, that's multiple DM turns — the DM decides when.
 - **No lazy NPC auto-creation from DM mentions.** `seed-npc` is the only creation path. Summarizer-emitted observations for unseeded slugs are silently dropped at dispatch (intentional — keeps memory clean).
 - **All seeded NPCs visible to the DM every turn.** No per-scene presence tracking; `DMRequest.seeded_npcs` is the full campaign list. Campaigns with many NPCs will bloat the DM prompt — plus `query_by_subjects` pulls dossier canon for every seeded NPC on every turn. Will need a presence filter at >~30 NPCs.
-- **No NPC retirement / soft-delete** for when an NPC dies or leaves play. `DELETE FROM npc` by hand for now.
-- **Dossier facts are append-only at seed time.** Re-running `seed-npc` on an existing slug raises `IntegrityError`; there is no `update-npc` command to evolve a dossier or extract new facts mid-campaign. Manual `memory.semantic.write_fact` for now.
+- **NPC retirement IS supported (M7.5 N+).** `retire-npc <slug>` soft-deletes an NPC when they die or leave play — excluded from `DMRequest.seeded_npcs` and from `query_by_subjects`, but their semantic-memory canon stays intact so past-tense references still work. `unretire-npc <slug>` reverses (retcon / clone / body-double). `list-npcs --all` shows retired roster.
+- **Dossier facts are append-only at seed time.** Re-running `seed-npc` on an existing slug raises `IntegrityError`; there is no `update-npc` command to evolve a dossier or extract new facts mid-campaign. Manual `memory.semantic.write_fact` for now. Clean solution needs a merge/supersession policy — deferred.
 - **Canon-contradiction rejection for NPC dialog not live-verified.** Dossier-fact + pronoun enforcement is smoke-tested on the DM side (deep-m7-v2 verified no Kiroshi/Militech drift, no they/them drift); NPC-side rejection relies on the same validator path but has not been forced into a live rejection.
 
 ## Adding a new agent role

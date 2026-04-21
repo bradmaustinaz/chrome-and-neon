@@ -18,6 +18,8 @@ from chrome_and_neon.state.repo import (
     get_npc_by_slug,
     list_npcs,
     record_turn,
+    retire_npc,
+    unretire_npc,
 )
 
 
@@ -253,5 +255,124 @@ def test_record_turn_default_speaker_is_none(tmp_path: Path) -> None:
             model="m",
         )
         assert turn.speaker_npc_slug is None
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# NPC retirement (M7.5 N+)
+# ---------------------------------------------------------------------------
+
+
+def _seed_two_npcs(tmp_path: Path) -> None:
+    """Create a campaign with Maya + Rex seeded."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        )
+        create_npc(
+            engine,
+            slug="rex",
+            name="Rex",
+            role="solo",
+            pronouns="he/him",
+            dossier_text="y",
+        )
+    finally:
+        engine.dispose()
+
+
+def test_retire_npc_sets_retired_at(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        retired = retire_npc(engine, "rex")
+        assert retired.retired_at is not None
+    finally:
+        engine.dispose()
+
+
+def test_retire_npc_is_idempotent(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        first = retire_npc(engine, "rex")
+        stamp = first.retired_at
+        second = retire_npc(engine, "rex")
+        # Second call must not bump the timestamp forward.
+        assert second.retired_at == stamp
+    finally:
+        engine.dispose()
+
+
+def test_retire_npc_raises_on_unknown_slug(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        with pytest.raises(ValueError, match="no NPC with slug"):
+            retire_npc(engine, "does-not-exist")
+    finally:
+        engine.dispose()
+
+
+def test_list_npcs_excludes_retired_by_default(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        retire_npc(engine, "rex")
+        active = list_npcs(engine)
+        assert [n.slug for n in active] == ["maya"]
+    finally:
+        engine.dispose()
+
+
+def test_list_npcs_include_retired_returns_all(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        retire_npc(engine, "rex")
+        all_npcs = list_npcs(engine, include_retired=True)
+        assert [n.slug for n in all_npcs] == ["maya", "rex"]
+    finally:
+        engine.dispose()
+
+
+def test_unretire_npc_restores(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        retire_npc(engine, "rex")
+        restored = unretire_npc(engine, "rex")
+        assert restored.retired_at is None
+        active = list_npcs(engine)
+        assert {n.slug for n in active} == {"maya", "rex"}
+    finally:
+        engine.dispose()
+
+
+def test_unretire_npc_is_idempotent_on_active(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        # Rex is already active; unretire is a no-op.
+        npc = unretire_npc(engine, "rex")
+        assert npc.retired_at is None
+    finally:
+        engine.dispose()
+
+
+def test_unretire_npc_raises_on_unknown_slug(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        with pytest.raises(ValueError, match="no NPC with slug"):
+            unretire_npc(engine, "does-not-exist")
     finally:
         engine.dispose()

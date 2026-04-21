@@ -565,6 +565,54 @@ class TestInitDbM7_5_N_Migrations:
         assert "raw_validator_completion" in self._va_columns(engine)
         engine.dispose()
 
+    def test_init_db_creates_npc_retired_at_on_fresh_db(self, tmp_path: Path) -> None:
+        """NPC.retired_at column must exist on fresh DBs (soft-delete for NPCs)."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        with engine.connect() as conn:
+            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+        assert "retired_at" in cols
+        engine.dispose()
+
+    def test_init_db_adds_retired_at_to_existing_npc_table(self, tmp_path: Path) -> None:
+        """Pre-N+ NPC tables (with pronouns + personality_notes but no
+        retired_at) must be migrated in place."""
+        engine = open_engine(tmp_path, "neon-dreams")
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE npc ("
+                    "id INTEGER PRIMARY KEY, "
+                    "slug VARCHAR(100) UNIQUE, "
+                    "name VARCHAR(200), "
+                    "role VARCHAR(100), "
+                    "pronouns VARCHAR(40), "
+                    "personality_notes VARCHAR(800), "
+                    "dossier_text TEXT, "
+                    "model_override VARCHAR(200), "
+                    "temperature_override FLOAT, "
+                    "created_at DATETIME"
+                    ")"
+                )
+            )
+        with engine.connect() as conn:
+            cols_before = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+        assert "retired_at" not in cols_before
+        init_db(engine)
+        with engine.connect() as conn:
+            cols_after = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+        assert "retired_at" in cols_after
+        engine.dispose()
+
+    def test_init_db_is_idempotent_for_retired_at(self, tmp_path: Path) -> None:
+        engine = open_engine(tmp_path, "neon-dreams")
+        init_db(engine)
+        init_db(engine)
+        with engine.connect() as conn:
+            cols = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+        assert "retired_at" in cols
+        engine.dispose()
+
     def test_fresh_and_migrated_validator_reasoning_have_same_column_type(
         self, tmp_path: Path
     ) -> None:

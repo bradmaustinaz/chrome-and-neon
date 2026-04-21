@@ -272,14 +272,65 @@ def get_npc_by_slug(engine: Engine, slug: str) -> NPC | None:
         return db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
 
 
-def list_npcs(engine: Engine) -> list[NPC]:
-    """Return all NPC rows in this campaign, ordered by slug ascending.
+def list_npcs(engine: Engine, *, include_retired: bool = False) -> list[NPC]:
+    """Return NPC rows in this campaign, ordered by slug ascending.
 
     Used by `run_dm_turn` (to populate DMRequest.seeded_npcs) and by CLI
     `list-npcs`. Empty list on a fresh campaign.
+
+    `include_retired` (M7.5 N+): retired NPCs (soft-deleted via
+    `retire_npc`) are excluded by default so the DM's available-NPC block
+    doesn't offer characters who are dead or out of play. CLI `list-npcs`
+    may pass True to audit the full roster.
     """
     with SASession(engine) as db:
-        return list(db.scalars(select(NPC).order_by(NPC.slug)))
+        query = select(NPC).order_by(NPC.slug)
+        if not include_retired:
+            query = query.where(NPC.retired_at.is_(None))  # type: ignore[attr-defined]
+        return list(db.scalars(query))
+
+
+def retire_npc(engine: Engine, slug: str) -> NPC:
+    """Soft-delete the NPC with the given slug. Idempotent.
+
+    Sets `retired_at = utcnow()` on the matching row. Retired NPCs are
+    excluded from `list_npcs()` by default (and therefore from
+    `DMRequest.seeded_npcs` and `query_by_subjects` in summarize_scene),
+    but their semantic-memory canon remains intact -- facts written
+    about Rex before his death stay queryable so the DM can narrate
+    references to past events.
+
+    Raises `ValueError` if no NPC with that slug exists. Re-retiring an
+    already-retired NPC is a no-op (returns the existing row).
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"retire_npc: no NPC with slug {slug!r}")
+        if npc.retired_at is None:
+            npc.retired_at = utcnow()
+            db.add(npc)
+            db.commit()
+            db.refresh(npc)
+        return npc
+
+
+def unretire_npc(engine: Engine, slug: str) -> NPC:
+    """Clear `retired_at` on an NPC row. Idempotent.
+
+    For the rare TRPG case of a retcon, clone, body-double, resurrection,
+    or mis-retirement. Raises `ValueError` if no NPC with that slug exists.
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"unretire_npc: no NPC with slug {slug!r}")
+        if npc.retired_at is not None:
+            npc.retired_at = None
+            db.add(npc)
+            db.commit()
+            db.refresh(npc)
+        return npc
 
 
 def record_validation_attempt(
