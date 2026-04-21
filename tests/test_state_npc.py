@@ -20,6 +20,7 @@ from chrome_and_neon.state.repo import (
     record_turn,
     retire_npc,
     unretire_npc,
+    update_npc,
 )
 
 
@@ -374,5 +375,85 @@ def test_unretire_npc_raises_on_unknown_slug(tmp_path: Path) -> None:
     try:
         with pytest.raises(ValueError, match="no NPC with slug"):
             unretire_npc(engine, "does-not-exist")
+    finally:
+        engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# NPC update (M7.5 N+)
+# ---------------------------------------------------------------------------
+
+
+def test_update_npc_dossier_text(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        updated = update_npc(engine, slug="rex", dossier_text="new rex dossier")
+        assert updated.dossier_text == "new rex dossier"
+        # Other fields untouched.
+        assert updated.name == "Rex"
+        assert updated.role == "solo"
+    finally:
+        engine.dispose()
+
+
+def test_update_npc_partial_update_leaves_others(tmp_path: Path) -> None:
+    """Passing None for a field must leave its existing value."""
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        before = get_npc_by_slug(engine, "rex")
+        assert before is not None
+        before_dossier = before.dossier_text
+        updated = update_npc(engine, slug="rex", pronouns="they/them")
+        assert updated.pronouns == "they/them"
+        assert updated.dossier_text == before_dossier
+    finally:
+        engine.dispose()
+
+
+def test_update_npc_clear_overrides(tmp_path: Path) -> None:
+    """`clear_*` flags must remove overrides, distinct from None=unchanged."""
+    create_campaign(tmp_path, name="Neon Dreams")
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        create_npc(
+            engine,
+            slug="rex",
+            name="Rex",
+            role="solo",
+            pronouns="he/him",
+            dossier_text="x",
+            model_override="anthropic/claude-opus-4.7",
+            temperature_override=0.5,
+        )
+        updated = update_npc(
+            engine,
+            slug="rex",
+            clear_model_override=True,
+            clear_temperature_override=True,
+        )
+        assert updated.model_override is None
+        assert updated.temperature_override is None
+    finally:
+        engine.dispose()
+
+
+def test_update_npc_raises_on_unknown_slug(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        with pytest.raises(ValueError, match="no NPC with slug"):
+            update_npc(engine, slug="does-not-exist", dossier_text="x")
+    finally:
+        engine.dispose()
+
+
+def test_update_npc_rejects_empty_pronouns(tmp_path: Path) -> None:
+    _seed_two_npcs(tmp_path)
+    engine = open_engine(tmp_path, "neon-dreams")
+    try:
+        with pytest.raises(ValueError, match="pronouns"):
+            update_npc(engine, slug="rex", pronouns="   ")
     finally:
         engine.dispose()

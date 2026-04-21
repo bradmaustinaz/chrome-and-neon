@@ -477,6 +477,240 @@ def seed_npc_cmd(
     )
 
 
+@app.command("update-npc")
+def update_npc_cmd(
+    slug: str = typer.Argument(..., help="Slug of the NPC to update."),
+    dossier: str | None = typer.Option(
+        None,
+        "--dossier",
+        help="New dossier prose inline (alternative to --dossier-file).",
+    ),
+    dossier_file: Path | None = typer.Option(
+        None,
+        "--dossier-file",
+        help="Path to a text file whose contents become the new dossier.",
+    ),
+    pronouns: str | None = typer.Option(None, "--pronouns", help="Update the NPC's pronouns."),
+    model: str | None = typer.Option(None, "--model", help="Update the per-NPC model override."),
+    clear_model: bool = typer.Option(
+        False, "--clear-model", help="Remove the per-NPC model override (use role default)."
+    ),
+    temperature: float | None = typer.Option(
+        None, "--temperature", help="Update the per-NPC temperature override."
+    ),
+    clear_temperature: bool = typer.Option(
+        False,
+        "--clear-temperature",
+        help="Remove the per-NPC temperature override (use role default).",
+    ),
+    replace_canon: bool = typer.Option(
+        False,
+        "--replace-canon",
+        help=(
+            "Supersede ALL prior semantic-memory facts about this NPC before "
+            "writing the newly-extracted ones. Default: accrete (keep old "
+            "facts, add new ones). Use --replace-canon for a full dossier "
+            "rewrite where the prior canon should no longer apply."
+        ),
+    ),
+    campaign: str | None = typer.Option(
+        None, "--campaign", help="Campaign slug; defaults to the active campaign."
+    ),
+) -> None:
+    """Update a seeded NPC's dossier, pronouns, or model overrides.
+
+    When `--dossier` or `--dossier-file` is provided, re-runs the dossier
+    extractor on the new text and appends the extracted facts to semantic
+    memory. The NPC's `personality_notes` is replaced by whatever the
+    extractor produces from the new dossier.
+
+    Canon accretes by default: prior dossier facts stay queryable. Use
+    `--replace-canon` for a full rewrite that supersedes the prior facts
+    so they drop out of queries (their records stay on disk for audit).
+
+    Only pass the flags you want to change. To clear an override back to
+    the role default, use `--clear-model` / `--clear-temperature`.
+    """
+    from datetime import UTC, datetime
+
+    from chrome_and_neon.agents.dossier_extractor import (
+        DossierExtractorAgent,
+        DossierExtractorProtocolError,
+        DossierExtractRequest,
+    )
+    from chrome_and_neon.config import Settings
+    from chrome_and_neon.memory import semantic as memory_semantic
+    from chrome_and_neon.memory.store import CampaignMemoryStore
+    from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
+    from chrome_and_neon.rag.embedder import OllamaEmbedder
+    from chrome_and_neon.state.db import init_db, open_engine
+    from chrome_and_neon.state.repo import get_npc_by_slug, update_npc
+
+    try:
+        settings = Settings.load()
+    except Exception as exc:
+        typer.secho(f"Config error: {exc}", fg=typer.colors.RED, err=True)
+        sys.exit(1)
+
+    if dossier is not None and dossier_file is not None:
+        typer.secho(
+            "Pass either --dossier or --dossier-file, not both.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    new_dossier_text: str | None = None
+    if dossier_file is not None:
+        new_dossier_text = dossier_file.read_text(encoding="utf-8")
+    elif dossier is not None:
+        new_dossier_text = dossier
+
+    if replace_canon and new_dossier_text is None:
+        typer.secho(
+            "--replace-canon requires a new dossier (--dossier / --dossier-file) "
+            "so the extractor can produce the replacement facts.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        sys.exit(1)
+
+    data_dir = settings.env.chrome_neon_data_dir
+    campaign_slug = _resolve_campaign_slug(settings, campaign)
+    engine = open_engine(data_dir, campaign_slug)
+    try:
+        init_db(engine)  # idempotent migration apply for legacy campaigns
+        existing = get_npc_by_slug(engine, slug)
+        if existing is None:
+            typer.secho(
+                f"No NPC with slug {slug!r} in campaign {campaign_slug!r}.",
+                fg=typer.colors.RED,
+                err=True,
+            )
+            sys.exit(1)
+
+        # Run extractor on new dossier (if provided). Do this BEFORE
+        # persisting anything so a protocol error leaves the NPC row
+        # untouched -- user can retry cleanly.
+        extract_response = None
+        if new_dossier_text is not None:
+            ext_cfg = settings.models.dossier_extractor
+            client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
+            extractor = DossierExtractorAgent(
+                chat_fn=with_transient_retries(client.chat),
+                model=ext_cfg.model,
+                temperature=ext_cfg.temperature,
+                max_tokens=ext_cfg.max_tokens,
+            )
+            try:
+                extract_response = extractor.invoke(
+                    DossierExtractRequest(
+                        npc_slug=slug,
+                        npc_name=existing.name,
+                        npc_role=existing.role,
+                        pronouns=pronouns or existing.pronouns,
+                        dossier_text=new_dossier_text,
+                    )
+                )
+            except DossierExtractorProtocolError as exc:
+                typer.secho(
+                    f"[dossier extractor protocol error] {exc}. "
+                    "NPC row + canon unchanged; re-run update-npc after resolving.",
+                    fg=typer.colors.RED,
+                    err=True,
+                )
+                sys.exit(1)
+
+        # Update NPC row.
+        try:
+            updated = update_npc(
+                engine,
+                slug=slug,
+                dossier_text=new_dossier_text,
+                personality_notes=(
+                    extract_response.personality_notes if extract_response is not None else None
+                ),
+                pronouns=pronouns,
+                model_override=model,
+                temperature_override=temperature,
+                clear_model_override=clear_model,
+                clear_temperature_override=clear_temperature,
+            )
+        except ValueError as exc:
+            typer.secho(f"Invalid update: {exc}", fg=typer.colors.RED, err=True)
+            sys.exit(1)
+
+        fact_count = 0
+        superseded_count = 0
+        if extract_response is not None:
+            emb_cfg = settings.models.embedder
+            embedder = OllamaEmbedder(
+                base_url=emb_cfg.base_url,
+                model=emb_cfg.model,
+                dim=emb_cfg.dim,
+                batch_size=emb_cfg.batch_size,
+                api_key=emb_cfg.api_key,
+            )
+            store = CampaignMemoryStore.open(data_dir, campaign_slug)
+            now = datetime.now(UTC)
+
+            # Gather prior facts BEFORE writing new ones, so we don't
+            # self-supersede newly-written facts that happen to dedupe
+            # by deterministic chroma_id.
+            prior_ids: list[str] = []
+            if replace_canon:
+                prior_citations = memory_semantic.query_by_subjects([updated.name], store=store)
+                prior_ids = [c.chroma_id for c in prior_citations]
+
+            # Write new facts; collect their chroma_ids so we can point
+            # the superseded records at the first one.
+            new_ids: list[str] = []
+            for fact in extract_response.facts:
+                new_id = memory_semantic.write_fact(
+                    engine=engine,
+                    store=store,
+                    embedder=embedder,
+                    campaign_slug=campaign_slug,
+                    source_scene_id=None,
+                    source_turn_id=None,
+                    subject=fact.subject,
+                    fact_category=fact.fact_category,
+                    fact_text=fact.fact_text,
+                    created_at=now,
+                )
+                new_ids.append(new_id)
+                fact_count += 1
+
+            if replace_canon and prior_ids and new_ids:
+                # Supersede every prior fact by the first new one. The
+                # pointer is semantic: "these have been replaced by the
+                # new canon set; see <new_ids[0]> for the generation."
+                # Facts that happened to get the same deterministic id
+                # (identical subject + text_hash) are skipped -- they're
+                # not actually being replaced.
+                new_id_set = set(new_ids)
+                target = new_ids[0]
+                for pid in prior_ids:
+                    if pid in new_id_set:
+                        continue
+                    memory_semantic.supersede_fact(
+                        engine=engine,
+                        store=store,
+                        old_chroma_id=pid,
+                        new_chroma_id=target,
+                    )
+                    superseded_count += 1
+    finally:
+        engine.dispose()
+
+    parts = [f"Updated NPC '{updated.slug}' ({updated.name})."]
+    if new_dossier_text is not None:
+        parts.append(f"Wrote {fact_count} new canon fact(s).")
+    if replace_canon:
+        parts.append(f"Superseded {superseded_count} prior fact(s).")
+    typer.echo(" ".join(parts))
+
+
 @app.command("list-npcs")
 def list_npcs_cmd(
     campaign: str | None = typer.Option(

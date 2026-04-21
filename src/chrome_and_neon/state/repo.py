@@ -290,6 +290,57 @@ def list_npcs(engine: Engine, *, include_retired: bool = False) -> list[NPC]:
         return list(db.scalars(query))
 
 
+def update_npc(
+    engine: Engine,
+    *,
+    slug: str,
+    dossier_text: str | None = None,
+    personality_notes: str | None = None,
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+    pronouns: str | None = None,
+    clear_model_override: bool = False,
+    clear_temperature_override: bool = False,
+) -> NPC:
+    """Update an existing NPC's mutable fields. Raises ValueError if
+    the slug doesn't match any row.
+
+    All fields are opt-in: pass only the ones you want changed. Passing
+    None leaves the existing value. To explicitly CLEAR an override,
+    pass `clear_model_override=True` / `clear_temperature_override=True`
+    (separate from "not provided" which is the None default).
+
+    `slug`, `name`, `role`, `created_at`, `retired_at` are intentionally
+    immutable here -- rename/retire have their own flows. This function
+    is for dossier evolution and model-routing tweaks; for identity
+    changes use retire + re-seed.
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"update_npc: no NPC with slug {slug!r}")
+        if dossier_text is not None:
+            npc.dossier_text = dossier_text
+        if personality_notes is not None:
+            npc.personality_notes = personality_notes
+        if pronouns is not None:
+            if not pronouns.strip():
+                raise ValueError("update_npc: pronouns must be a non-empty string")
+            npc.pronouns = pronouns
+        if clear_model_override:
+            npc.model_override = None
+        elif model_override is not None:
+            npc.model_override = model_override
+        if clear_temperature_override:
+            npc.temperature_override = None
+        elif temperature_override is not None:
+            npc.temperature_override = temperature_override
+        db.add(npc)
+        db.commit()
+        db.refresh(npc)
+        return npc
+
+
 def retire_npc(engine: Engine, slug: str) -> NPC:
     """Soft-delete the NPC with the given slug. Idempotent.
 

@@ -18,6 +18,7 @@ uv run chrome-and-neon                     # launch TUI
 uv run chrome-and-neon new-campaign <name>
 uv run chrome-and-neon list-campaigns
 uv run chrome-and-neon seed-npc <slug> --name "..." --role <role> --pronouns "she/her" --dossier "..."  # auto-extracts dossier canon
+uv run chrome-and-neon update-npc <slug> --dossier "..." [--replace-canon]   # re-extract & accrete (or supersede) canon
 uv run chrome-and-neon list-npcs [--all]                      # --all includes retired
 uv run chrome-and-neon retire-npc <slug>                      # soft-delete (NPC died / left play); canon preserved
 uv run chrome-and-neon unretire-npc <slug>                    # reverse (retcon / clone / body-double)
@@ -209,7 +210,7 @@ Scope-honest non-goals from the M7/M7.5/M7.5 N plans. Don't silently fix these u
 - **No lazy NPC auto-creation from DM mentions.** `seed-npc` is the only creation path. Summarizer-emitted observations for unseeded slugs are silently dropped at dispatch (intentional — keeps memory clean).
 - **All seeded NPCs visible to the DM every turn.** No per-scene presence tracking; `DMRequest.seeded_npcs` is the full campaign list. Campaigns with many NPCs will bloat the DM prompt — plus `query_by_subjects` pulls dossier canon for every seeded NPC on every turn. Will need a presence filter at >~30 NPCs.
 - **NPC retirement IS supported (M7.5 N+).** `retire-npc <slug>` soft-deletes an NPC when they die or leave play — excluded from `DMRequest.seeded_npcs` and from `query_by_subjects`, but their semantic-memory canon stays intact so past-tense references still work. `unretire-npc <slug>` reverses (retcon / clone / body-double). `list-npcs --all` shows retired roster.
-- **Dossier facts are append-only at seed time.** Re-running `seed-npc` on an existing slug raises `IntegrityError`; there is no `update-npc` command to evolve a dossier or extract new facts mid-campaign. Manual `memory.semantic.write_fact` for now. Clean solution needs a merge/supersession policy — deferred.
+- **Dossier evolution IS supported (M7.5 N+).** `update-npc <slug> --dossier "..."` re-runs the extractor on the new dossier text and appends the new canonical facts (accrete mode — prior facts stay queryable). Use `--replace-canon` for a full rewrite: all prior subject-facts are superseded by the first new fact (they stay on disk for audit but drop out of queries). Pronouns, personality_notes, and model/temperature overrides can also be changed; `--clear-model` / `--clear-temperature` remove an override back to the role default. `slug`, `name`, `role`, `created_at`, and `retired_at` are intentionally immutable — for identity changes use `retire-npc` + re-seed.
 - **Canon-contradiction rejection for NPC dialog not live-verified.** Dossier-fact + pronoun enforcement is smoke-tested on the DM side (deep-m7-v2 verified no Kiroshi/Militech drift, no they/them drift); NPC-side rejection relies on the same validator path but has not been forced into a live rejection.
 
 ## Adding a new agent role
