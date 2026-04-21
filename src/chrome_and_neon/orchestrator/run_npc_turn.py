@@ -186,12 +186,16 @@ def run_npc_turn(
     last_fail: Fail | None = None
 
     for attempt_idx in range(1, max_attempts + 1):
+        # Forward the NPC agent's configured `response_format` rather than
+        # hard-coding. CLAUDE.md convention: orchestrator chat_fn call sites
+        # must mirror the agent's own mode so per-agent overrides (e.g. a
+        # future text-mode NPC variant) don't silently diverge.
         t.llm_call(
             role="npc",
             model=npc_agent.model,
             temperature=npc_agent.temperature,
             max_tokens=npc_agent.max_tokens,
-            response_format={"type": "json_object"},
+            response_format=npc_agent.response_format,
             messages=[{"role": m.role, "content": m.content} for m in history],
             attempt_ordinal=attempt_idx,
             speaker_npc_slug=npc.slug,
@@ -202,7 +206,7 @@ def run_npc_turn(
             messages=history,
             temperature=npc_agent.temperature,
             max_tokens=npc_agent.max_tokens,
-            response_format={"type": "json_object"},
+            response_format=npc_agent.response_format,
         )
         raw_text = raw_response.content
         t.llm_response(

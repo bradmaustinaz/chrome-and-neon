@@ -89,6 +89,7 @@ def _is_ephemeral_fact(fact_text: str) -> str | None:
             return phrase
     return None
 
+
 __all__ = ["maybe_summarize_scene"]
 
 
@@ -271,14 +272,21 @@ def maybe_summarize_scene(
         parsed=response.model_dump(mode="json"),
     )
 
-    # Validate each supersedes_id against the candidate set. Unknown ids are
-    # silently dropped -- the LLM occasionally invents identifiers and we
-    # do not want a hallucinated id to flag a real fact as superseded.
-    # Also drop any fact whose text contains an ephemeral red-flag phrase
-    # ("at the time of this meeting", "during this scene", etc.) -- those
-    # are scene-local observations that should live in episodic_summary,
-    # not as durable canon that constrains future scenes (iter4 C05/E03).
-    translated_facts: list[SemanticFactInput] = []
+    # Two-pass fact filtering:
+    # 1. Drop any fact whose text contains an ephemeral red-flag phrase
+    #    ("at the time of this meeting", "during this scene", etc.) -- those
+    #    are scene-local observations that should live in episodic_summary,
+    #    not as durable canon that constrains future scenes (iter4 C05/E03).
+    # 2. Validate each remaining fact's supersedes_ids against the candidate
+    #    set. Unknown ids are silently dropped -- the LLM occasionally
+    #    invents identifiers and we do not want a hallucinated id to flag
+    #    a real fact as superseded.
+    #
+    # The two passes have separate audit trails (`summarizer_dropped_ephemeral_facts`
+    # and `dropped_supersedes_ids` in `summarizer_filter_results`). Reviewer
+    # caught an earlier version that iterated `response.semantic_facts` in
+    # pass 2, conflating ephemeral drops with id-hallucination drops.
+    kept_facts: list[SemanticFactInput] = []
     dropped_ephemeral: list[dict[str, object]] = []
     for fact in response.semantic_facts:
         ephemeral_phrase = _is_ephemeral_fact(fact.fact_text)
@@ -291,14 +299,28 @@ def maybe_summarize_scene(
                 }
             )
             continue
-        real_ids = [cid for cid in fact.supersedes_ids if cid in known_chroma_ids]
-        translated_facts.append(fact.model_copy(update={"supersedes_ids": real_ids}))
+        kept_facts.append(fact)
 
     if dropped_ephemeral:
         t.event(
             "summarizer_dropped_ephemeral_facts",
             dropped=dropped_ephemeral,
         )
+
+    translated_facts: list[SemanticFactInput] = []
+    dropped_supersedes: list[dict[str, object]] = []
+    for fact in kept_facts:
+        real_ids = [cid for cid in fact.supersedes_ids if cid in known_chroma_ids]
+        hallucinated = [cid for cid in fact.supersedes_ids if cid not in known_chroma_ids]
+        if hallucinated:
+            dropped_supersedes.append(
+                {
+                    "fact_text": fact.fact_text[:120],
+                    "ids_dropped": hallucinated,
+                    "reason": "unknown_chroma_id",
+                }
+            )
+        translated_facts.append(fact.model_copy(update={"supersedes_ids": real_ids}))
 
     # Drop npc_observations whose slug isn't in the seeded set. Same
     # hallucination-defense pattern as supersedes_ids above. When the
@@ -318,17 +340,6 @@ def maybe_summarize_scene(
     else:
         filtered_npc_obs = list(response.npc_observations)
 
-    dropped_supersedes: list[dict[str, object]] = []
-    for fact in response.semantic_facts:
-        dropped = [cid for cid in fact.supersedes_ids if cid not in known_chroma_ids]
-        if dropped:
-            dropped_supersedes.append(
-                {
-                    "fact_text": fact.fact_text[:120],
-                    "ids_dropped": dropped,
-                    "reason": "unknown_chroma_id",
-                }
-            )
     t.summarizer_filter_results(
         dropped_npc_observations=dropped_npc_obs,
         dropped_supersedes_ids=dropped_supersedes,
