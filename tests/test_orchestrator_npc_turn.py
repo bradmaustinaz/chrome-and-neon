@@ -461,7 +461,7 @@ def test_npc_canon_contradiction_rejection_then_pass(tmp_path: Path) -> None:
             [
                 (
                     '{"reasoning":"NPC dialog asserts she used her left hand, but dossier '
-                    'canon states Maya lost her left arm in the 4th Corp War. This is a '
+                    "canon states Maya lost her left arm in the 4th Corp War. This is a "
                     'direct contradiction of her own dossier.",'
                     '"verdict":{"kind":"fail","category":"canon_contradiction",'
                     '"reason":"Maya\'s dossier says she lost her left arm -- she cannot '
