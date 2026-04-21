@@ -430,6 +430,86 @@ def test_validator_receives_npc_memory_as_canon(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_npc_canon_contradiction_rejection_then_pass(tmp_path: Path) -> None:
+    """Live-reject flow for NPC dialog that contradicts canon (M7.5 N+).
+
+    Closes the "Canon-contradiction rejection for NPC dialog not
+    live-verified" non-goal. Previously the NPC-mode validator path
+    had been exercised only with invented_outcome and meta_break; this
+    test drives the canon_contradiction category end-to-end so we
+    know the NPC retry loop handles dossier/self-memory drift the
+    same way it handles mechanical or meta drift.
+    """
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        from chrome_and_neon.state.repo import get_npc_by_slug
+
+        npc = get_npc_by_slug(engine, "maya")
+        assert npc is not None
+
+        # First attempt: Maya says something that contradicts her dossier
+        # (canonically she lost her LEFT arm; here she claims she still has
+        # it). Validator should reject with canon_contradiction. Retry:
+        # Maya corrects herself and the second line passes.
+        npc_agent, _ = _npc_agent(
+            [
+                _npc_json('"I raised my left hand to the keypad."'),
+                _npc_json('"I stepped forward, chrome arm catching the light."'),
+            ]
+        )
+        validator, _ = _validator(
+            [
+                (
+                    '{"reasoning":"NPC dialog asserts she used her left hand, but dossier '
+                    'canon states Maya lost her left arm in the 4th Corp War. This is a '
+                    'direct contradiction of her own dossier.",'
+                    '"verdict":{"kind":"fail","category":"canon_contradiction",'
+                    '"reason":"Maya\'s dossier says she lost her left arm -- she cannot '
+                    'have raised her left hand.","citation":null}}'
+                ),
+                '{"reasoning":"NPC line is consistent with her chrome left arm.",'
+                '"verdict":{"kind":"pass"}}',
+            ]
+        )
+
+        result = run_npc_turn(
+            npc=npc,
+            npc_agent=npc_agent,
+            dm_narration="Maya approaches the keypad.",
+            player_input=None,
+            delegation_context="Maya opens the door.",
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            memory_store=store,
+            embedder=embedder,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            scene_description="Maya's back office.",
+            max_retries=3,
+            canon_ctx=[],
+        )
+
+        # End-to-end: rejection recorded with canon_contradiction category,
+        # retry succeeded, final Turn persisted.
+        assert result.attempts == 2
+        assert "chrome arm" in result.dialog
+
+        with SASession(engine) as db:
+            attempts = list(db.scalars(select(ValidationAttempt)))
+            turns = list(db.scalars(select(Turn)))
+        assert len(attempts) == 1
+        assert attempts[0].category == "canon_contradiction"
+        assert "lost her left arm" in (attempts[0].reason or "")
+        assert attempts[0].validator_reasoning is not None
+        assert "direct contradiction" in attempts[0].validator_reasoning
+        assert len(turns) == 1
+        assert turns[0].speaker_npc_slug == "maya"
+    finally:
+        engine.dispose()
+
+
 def test_validator_exhaustion_bubbles_up(tmp_path: Path) -> None:
     from chrome_and_neon.orchestrator.run_dm_turn import ValidatorExhaustedError
 
