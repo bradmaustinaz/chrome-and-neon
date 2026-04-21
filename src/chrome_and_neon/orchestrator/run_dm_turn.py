@@ -536,6 +536,23 @@ def run_dm_turn(
             parsed=verdict_response.model_dump(mode="json"),
         )
 
+        # M7.5 N brute-force: if the validator's final reasoning declares
+        # consistency but it still emitted Fail, trust the reasoning (m75-drift
+        # recovery). Emit a trace event so we can audit how often this fires.
+        if verdict_response.is_self_contradictory():
+            assert isinstance(verdict_response.verdict, Fail)
+            t.event(
+                "validator_drift_detected",
+                attempt_ordinal=attempt_idx,
+                speaker_mode="dm",
+                original_verdict="fail",
+                original_category=verdict_response.verdict.category.value,
+                original_reason=verdict_response.verdict.reason,
+                downgraded_to="pass",
+                reasoning_tail=verdict_response.reasoning[-240:],
+            )
+            verdict_response = verdict_response.model_copy(update={"verdict": Pass()})
+
         if isinstance(verdict_response.verdict, Pass):
             t.validator_verdict(
                 attempt_ordinal=attempt_idx,

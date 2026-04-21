@@ -85,26 +85,86 @@ def test_validator_response_rejects_empty_reasoning() -> None:
         ValidatorResponse.model_validate({"reasoning": "", "verdict": {"kind": "pass"}})
 
 
-def test_validator_response_rejects_contradictory_verdict() -> None:
-    """Self-consistency: verdict=fail with reasoning that concludes 'consistent' is invalid.
+def test_validator_response_accepts_per_category_consistency_clauses() -> None:
+    """A legitimate Fail verdict whose reasoning includes a per-category
+    'consistent with X' sub-clause must NOT be rejected.
 
-    Matches the m75-final drift scenario where reason text said
-    'Re-evaluating: the narration is consistent with all canon items.'
-    while the verdict field was still 'fail'. The Pydantic validator
-    catches the verbal contradiction before it reaches the orchestrator.
+    Surfaced by the M7.5 N brute-force run: the Sonnet validator often
+    walks the rejection checklist category-by-category
+    ('scene_contradiction: narration is consistent with this scene.')
+    before concluding Fail on a different category (invented_outcome).
+    The original N1 drift regex was too broad and rejected these
+    legitimate structured analyses as protocol errors, killing 5% of
+    real turns. Schema ordering (reasoning-before-verdict) already
+    prevents the m75 drift pattern; the additional regex was
+    belt-and-braces that cost more than it saved.
     """
-    with pytest.raises(ValidationError):
-        ValidatorResponse.model_validate(
-            {
-                "reasoning": "Re-evaluating: the narration is fully consistent with all canon.",
-                "verdict": {
-                    "kind": "fail",
-                    "category": "canon_contradiction",
-                    "reason": "DM contradicted canon.",
-                    "citation": None,
-                },
-            }
-        )
+    # Mirrors a real validator output from the brute-force run (F03).
+    reasoning = (
+        "(a) Claims: PC picks a lock with soft metallic sighs.\n"
+        "(b) Checks:\n"
+        "  meta_break: no break. consistent with character.\n"
+        "  scene_contradiction: the scene says Zara stands watch; "
+        "the narration is consistent with this.\n"
+        "  canon_contradiction: Zara's pronouns used correctly, consistent with canon.\n"
+        "  invented_outcome: the narration asserts the lock yields; this is "
+        "a mechanical outcome without a check.\n"
+        "(c) Conclusion: invented_outcome."
+    )
+    r = ValidatorResponse.model_validate(
+        {
+            "reasoning": reasoning,
+            "verdict": {
+                "kind": "fail",
+                "category": "invented_outcome",
+                "reason": "Asserted successful lock-pick without a check.",
+                "citation": None,
+            },
+        }
+    )
+    assert isinstance(r.verdict, Fail)
+    assert r.verdict.category == RejectionCategory.INVENTED_OUTCOME
+
+
+def test_validator_response_drift_check_via_helper() -> None:
+    """The m75-style drift pattern is detectable via `is_self_contradictory`,
+    but the parse itself succeeds. Orchestrator decides how to handle it."""
+    r = ValidatorResponse.model_validate(
+        {
+            "reasoning": "Re-evaluating: the narration is fully consistent with all canon.",
+            "verdict": {
+                "kind": "fail",
+                "category": "canon_contradiction",
+                "reason": "DM contradicted canon.",
+                "citation": None,
+            },
+        }
+    )
+    # Parse succeeds (no exception). The drift pattern is reported via the
+    # helper so the orchestrator can log + downgrade to Pass.
+    assert r.is_self_contradictory()
+
+
+def test_validator_response_not_self_contradictory_on_legit_pass() -> None:
+    r = ValidatorResponse.model_validate(
+        {"reasoning": "Narration is consistent with canon.", "verdict": {"kind": "pass"}}
+    )
+    assert not r.is_self_contradictory()
+
+
+def test_validator_response_not_self_contradictory_on_legit_fail() -> None:
+    r = ValidatorResponse.model_validate(
+        {
+            "reasoning": "scene_contradiction: consistent. invented_outcome: fail.",
+            "verdict": {
+                "kind": "fail",
+                "category": "invented_outcome",
+                "reason": "X",
+                "citation": None,
+            },
+        }
+    )
+    assert not r.is_self_contradictory()
 
 
 def test_validator_request_fields() -> None:

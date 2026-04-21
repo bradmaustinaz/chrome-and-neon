@@ -68,21 +68,31 @@ class Fail(BaseModel):
 
 # Drift phrases observed on m75-final: the validator did chain-of-thought
 # inside the `reason` field and concluded "is fully consistent" / "is
-# consistent with all canon" while verdict was still locked at fail. Move
-# CoT into a required `reasoning` field that's emitted BEFORE verdict in the
-# schema (ordering matters; the LLM commits to verdict only after reasoning
-# is written). This regex is belt-and-braces: if a Fail verdict arrives
-# paired with reasoning text that declares consistency, the Pydantic
-# validator catches the verbal contradiction before the orchestrator uses it.
+# consistent with all canon" while the verdict was locked at fail. The
+# load-bearing fix is schema ordering -- `reasoning` is emitted BEFORE
+# `verdict` so the LLM commits to a verdict only after its CoT is written.
+#
+# This regex is a LOOSE SIGNAL for the residual drift-then-fail case: when
+# the reasoning's concluding sentences still declare consistency but the
+# verdict field is fail. It's surfaced via `is_self_contradictory()` (not
+# as a Pydantic strict check), because the N brute-force run surfaced
+# false positives -- the Sonnet validator often walks a per-category
+# checklist ("scene_contradiction: consistent; invented_outcome: fail")
+# that would trip a strict check even though the conclusion is valid.
+#
+# We match only the FINAL ~240 chars of reasoning (where a drifted
+# conclusion would live) -- per-category sub-clauses earlier in the
+# reasoning are ignored. Matching is case-insensitive.
 _SELF_CONTRADICTS_FAIL_RE = re.compile(
     r"\b(?:"
     r"fully\s+consistent"
-    r"|(?:is|are)\s+consistent\s+with\s+all"
-    r"|narration\s+is\s+consistent"
+    r"|(?:is|are)\s+consistent\s+with\s+(?:all|every)"
     r"|no\s+(?:real|actual|true)\s+contradiction"
+    r"|re-?evaluating,?\s+the\s+narration\s+is\s+consistent"
     r")\b",
     re.IGNORECASE,
 )
+_DRIFT_TAIL_WINDOW_CHARS = 240
 
 
 class ValidatorResponse(BaseModel):
@@ -98,15 +108,20 @@ class ValidatorResponse(BaseModel):
     )
     verdict: Pass | Fail = Field(discriminator="kind")
 
-    @model_validator(mode="after")
-    def _reasoning_must_agree_with_verdict(self) -> ValidatorResponse:
-        if isinstance(self.verdict, Fail) and _SELF_CONTRADICTS_FAIL_RE.search(self.reasoning):
-            raise ValueError(
-                "ValidatorResponse: reasoning declares the narration is"
-                " consistent while verdict=fail. Self-contradiction rejected"
-                " (see validator._SELF_CONTRADICTS_FAIL_RE)."
-            )
-        return self
+    def is_self_contradictory(self) -> bool:
+        """True when verdict=fail but the reasoning's closing sentences
+        declare the narration consistent (the m75-style drift pattern).
+
+        Returned as a helper (not enforced via strict schema validation)
+        so the orchestrator can downgrade drift-Fail to Pass with a log
+        warning + trace event, rather than killing the turn on protocol
+        error. The brute-force run showed strict rejection produced too
+        many false positives from per-category checklist reasoning.
+        """
+        if not isinstance(self.verdict, Fail):
+            return False
+        tail = self.reasoning[-_DRIFT_TAIL_WINDOW_CHARS:]
+        return bool(_SELF_CONTRADICTS_FAIL_RE.search(tail))
 
 
 class ValidatorRequest(BaseModel):

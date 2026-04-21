@@ -338,6 +338,22 @@ def run_npc_turn(
             parsed=verdict_response.model_dump(mode="json"),
         )
 
+        # M7.5 N brute-force: drift-Fail downgrade (see run_dm_turn for rationale).
+        if verdict_response.is_self_contradictory():
+            assert isinstance(verdict_response.verdict, Fail)
+            t.event(
+                "validator_drift_detected",
+                attempt_ordinal=attempt_idx,
+                speaker_mode="npc",
+                speaker_npc_slug=npc.slug,
+                original_verdict="fail",
+                original_category=verdict_response.verdict.category.value,
+                original_reason=verdict_response.verdict.reason,
+                downgraded_to="pass",
+                reasoning_tail=verdict_response.reasoning[-240:],
+            )
+            verdict_response = verdict_response.model_copy(update={"verdict": Pass()})
+
         if isinstance(verdict_response.verdict, Pass):
             t.validator_verdict(
                 attempt_ordinal=attempt_idx,

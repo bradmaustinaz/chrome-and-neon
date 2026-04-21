@@ -175,6 +175,34 @@ def maybe_summarize_scene(
         for n in seeded_npc_rows
     ]
 
+    # M7.5 N brute-force fix: augment candidates with dossier facts about the
+    # seeded NPCs (subject-exact fetch, not similarity). Surfaced by C07 in
+    # the matrix run -- the summarizer invented a new "Rex took the cyberarm
+    # from an Arasaka corpse as a trophy" fact that contradicted his Militech
+    # dossier, because vector similarity didn't surface dossier facts when the
+    # scene text didn't mention cyberware. Feeding them as candidates lets
+    # the summarizer supersede them (if truly outdated) rather than write
+    # conflicting parallel facts.
+    if seeded_npc_rows:
+        subject_names = [n.name for n in seeded_npc_rows]
+        t.memory_query(
+            source="summarizer_dossier_candidates",
+            memory_type="semantic",
+            subjects=subject_names,
+        )
+        sub_start = time.monotonic()
+        dossier_candidates = memory_semantic.query_by_subjects(subject_names, store=memory_store)
+        t.memory_query_result(
+            results=[_cit(c) for c in dossier_candidates],
+            latency_ms=int((time.monotonic() - sub_start) * 1000),
+        )
+        # Dedupe against similarity hits already in `candidates`.
+        existing_ids = {c.chroma_id for c in candidates}
+        candidates = list(candidates) + [
+            c for c in dossier_candidates if c.chroma_id not in existing_ids
+        ]
+        known_chroma_ids = known_chroma_ids | {c.chroma_id for c in dossier_candidates}
+
     request = SummarizerRequest(
         scene_description=scene_description,
         session_ordinal_hint=None,

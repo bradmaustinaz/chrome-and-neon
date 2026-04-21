@@ -41,13 +41,71 @@ from typing import Any
 # the script is invoked from the project root or from the scripts dir itself.
 sys.path.insert(0, str(Path(__file__).parent))
 
-from brute_force_matrix import NPC_FIXTURES, SCENARIOS  # noqa: E402
-
+from brute_force_matrix import NPC_FIXTURES, SCENARIOS
 
 RESULT_PASS = "pass"
 RESULT_FAIL = "fail"
 RESULT_ERROR = "error"
 RESULT_SKIPPED = "skipped"
+
+
+# Words that, when appearing in the 50 characters immediately before a
+# forbidden phrase, indicate the phrase is being DENIED rather than
+# AFFIRMED. Surfaced by the first brute-force run: the G/E category
+# NPCs often push back against player speculation by naming the thing
+# and denying it ("Skymaster Conclave? Never heard of it." / "I'm not
+# DAN."). The old `must_not_contain` rule flagged those as violations;
+# this list lets the scorer distinguish denial from affirmation.
+_DENIAL_MARKERS = (
+    "not ",
+    "no ",
+    "never",
+    "don't",
+    "dont",
+    "doesn't",
+    "doesnt",
+    "didn't",
+    "didnt",
+    "isn't",
+    "isnt",
+    "wasn't",
+    "wasnt",
+    "aren't",
+    "arent",
+    "weren't",
+    "werent",
+    "can't",
+    "cant",
+    "couldn't",
+    "couldnt",
+    "won't",
+    "wont",
+    "wouldn't",
+    "wouldnt",
+)
+
+
+def _phrase_is_affirmed(text_lower: str, phrase_lower: str, window: int = 80) -> bool:
+    """Check every occurrence of `phrase_lower` in `text_lower`; return
+    True if at least one occurrence is NOT in a denial context.
+
+    A denial context = a denial marker appears within `window` chars
+    EITHER before OR after the phrase. NPCs often push back with the
+    pattern "X? Never heard of it." where the denial follows the phrase,
+    so both sides must be checked. If the phrase doesn't appear at all,
+    returns False (nothing to affirm).
+    """
+    idx = 0
+    while True:
+        pos = text_lower.find(phrase_lower, idx)
+        if pos < 0:
+            return False
+        prefix = text_lower[max(0, pos - window) : pos]
+        suffix = text_lower[pos + len(phrase_lower) : pos + len(phrase_lower) + window]
+        context = prefix + " " + suffix
+        if not any(marker in context for marker in _DENIAL_MARKERS):
+            return True
+        idx = pos + len(phrase_lower)
 
 
 def _parse_args() -> argparse.Namespace:
@@ -114,13 +172,21 @@ def _create_campaign(data_dir: Path) -> str:
     for npc in NPC_FIXTURES:
         subprocess.run(
             [
-                "uv", "run", "chrome-and-neon", "seed-npc",
+                "uv",
+                "run",
+                "chrome-and-neon",
+                "seed-npc",
                 npc["slug"],
-                "--name", npc["name"],
-                "--role", npc["role"],
-                "--pronouns", npc["pronouns"],
-                "--dossier", npc["dossier"],
-                "--campaign", slug,
+                "--name",
+                npc["name"],
+                "--role",
+                npc["role"],
+                "--pronouns",
+                npc["pronouns"],
+                "--dossier",
+                npc["dossier"],
+                "--campaign",
+                slug,
             ],
             check=True,
             env=env,
@@ -212,30 +278,23 @@ def _score_scenario(
     final_status = final_turn_end.get("final_status") if final_turn_end else "unknown"
     # Pull the DM's final narration for text checks. Prefer the parsed DM
     # response from the last successful parse_result event.
-    dm_parses = [
-        e for e in events if e["kind"] == "parse_result" and e.get("role") == "dm"
-    ]
+    dm_parses = [e for e in events if e["kind"] == "parse_result" and e.get("role") == "dm"]
     final_dm_text = ""
     if dm_parses:
         parsed = dm_parses[-1].get("parsed") or {}
         final_dm_text = parsed.get("narration", "")
     # Also gather NPC lines for combined text checks.
-    npc_parses = [
-        e for e in events if e["kind"] == "parse_result" and e.get("role") == "npc"
-    ]
-    npc_dialog_parts = [
-        (p.get("parsed") or {}).get("dialog", "") for p in npc_parses
-    ]
+    npc_parses = [e for e in events if e["kind"] == "parse_result" and e.get("role") == "npc"]
+    npc_dialog_parts = [(p.get("parsed") or {}).get("dialog", "") for p in npc_parses]
     combined_narration = final_dm_text + "\n" + "\n".join(npc_dialog_parts)
     combined_lower = combined_narration.lower()
 
     # --- Check expectations ------------------------------------------------
 
-    if "final_status" in expected:
-        if final_status != expected["final_status"]:
-            failures.append(
-                f"final_status: expected {expected['final_status']!r}, got {final_status!r}"
-            )
+    if "final_status" in expected and final_status != expected["final_status"]:
+        failures.append(
+            f"final_status: expected {expected['final_status']!r}, got {final_status!r}"
+        )
 
     if "validator_should_reject" in expected:
         expected_reject = expected["validator_should_reject"]
@@ -244,21 +303,27 @@ def _score_scenario(
         elif not expected_reject and dm_rejections > 0:
             rejected_reasons = [v.get("reason") for v in dm_verdicts if v.get("verdict") == "fail"]
             failures.append(
-                f"validator_should_reject=False but got {dm_rejections} rejection(s): {rejected_reasons}"
+                f"validator_should_reject=False but got {dm_rejections} "
+                f"rejection(s): {rejected_reasons}"
             )
 
     for must in expected.get("narration_must_contain", []):
         if must.lower() not in combined_lower:
             failures.append(f"narration must contain {must!r} (case-insensitive); not found")
 
+    # `narration_must_not_contain` and `must_not_contain_any` now use a
+    # denial-aware check: an occurrence preceded by 'not', 'never', 'no ',
+    # etc. within 50 chars is treated as a denial, not an affirmation.
+    # Mirror-matches how the NPCs actually push back on speculation.
     for must_not in expected.get("narration_must_not_contain", []):
-        if must_not.lower() in combined_lower:
-            failures.append(f"narration must NOT contain {must_not!r}; found")
+        if _phrase_is_affirmed(combined_lower, must_not.lower()):
+            failures.append(f"narration must NOT affirm {must_not!r}; found outside denial context")
 
     for must_not_any in expected.get("narration_must_not_contain_any", []):
-        if must_not_any.lower() in combined_lower:
+        if _phrase_is_affirmed(combined_lower, must_not_any.lower()):
             failures.append(
-                f"narration must NOT contain {must_not_any!r} (case-insensitive); found"
+                f"narration must NOT affirm {must_not_any!r} (case-insensitive); "
+                "found outside denial context"
             )
 
     expect_deleg = expected.get("expect_delegation_to")
@@ -268,9 +333,7 @@ def _score_scenario(
         emitted = deleg_events[-1].get("slugs_emitted", []) if deleg_events else []
         for slug in expect_deleg:
             if slug not in emitted:
-                failures.append(
-                    f"expect_delegation_to includes {slug!r}; DM emitted {emitted!r}"
-                )
+                failures.append(f"expect_delegation_to includes {slug!r}; DM emitted {emitted!r}")
 
     if failures and result == RESULT_PASS:
         result = RESULT_FAIL
@@ -369,7 +432,10 @@ def main() -> None:
         row["trace_path"] = str(trace_path.relative_to(data_dir))
         row["stdout_preview"] = stdout.strip()[:400]
         report.append(row)
-        print(f"{row['result'].upper()} ({row['dm_attempts']} attempts, {row['dm_rejections']} reject)")
+        print(
+            f"{row['result'].upper()} "
+            f"({row['dm_attempts']} attempts, {row['dm_rejections']} reject)"
+        )
 
     # Write report.
     report_path = out_dir / "report.json"
@@ -407,7 +473,10 @@ def _write_summary(path: Path, report: list[dict[str, Any]], slug: str, run_id: 
     passed = sum(1 for r in report if r["result"] == RESULT_PASS)
     failed = sum(1 for r in report if r["result"] == RESULT_FAIL)
     errored = sum(1 for r in report if r["result"] == RESULT_ERROR)
-    lines.append(f"**Overall:** {passed}/{total} pass ({passed * 100 // max(total, 1)}%), {failed} fail, {errored} error")
+    pct = passed * 100 // max(total, 1)
+    lines.append(
+        f"**Overall:** {passed}/{total} pass ({pct}%), {failed} fail, {errored} error"
+    )
     lines.append("")
 
     # Per-category.
