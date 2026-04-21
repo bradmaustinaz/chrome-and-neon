@@ -490,6 +490,10 @@ def run_dm_turn(
             dm_narration=narration,
             rag_context=citations,
             canon_context=canon_ctx,
+            # M7.5 N+: feed the active seeded-NPC list so the validator
+            # can catch DM inline-voicing (meta_break). In NPC mode the
+            # check doesn't apply (see validator system prompt).
+            seeded_npcs=[(n.slug, n.name) for n in seeded_npc_rows],
         )
         val_messages = validator_agent.build_messages(validator_request)
         t.llm_call(

@@ -457,6 +457,75 @@ def test_unseeded_slug_triggers_dm_retry(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_validator_receives_seeded_npc_list_for_inline_voice_check(tmp_path: Path) -> None:
+    """M7.5 N+: the DM-mode validator request must carry the active
+    seeded-NPC list so the validator can flag DM inline-voicing as
+    meta_break. Retired NPCs must be excluded (they can't be
+    inline-voiced -- they're not in play)."""
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya Luxembourg",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        )
+        # Rex is seeded then retired -- should NOT appear in seeded_npcs.
+        create_npc(
+            engine,
+            slug="rex",
+            name="Rex Chen",
+            role="solo",
+            pronouns="he/him",
+            dossier_text="y",
+        )
+        from chrome_and_neon.state.repo import retire_npc as _retire
+
+        _retire(engine, "rex")
+
+        dm_chat = _ScriptedChat([_dm_json("The alley is quiet.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+
+        # Capture the ValidatorRequest via build_messages spy.
+        from chrome_and_neon.agents.validator import ValidatorRequest
+
+        captured: list[ValidatorRequest] = []
+        original_build = validator.build_messages
+
+        def spy(req: ValidatorRequest) -> Any:
+            captured.append(req)
+            return original_build(req)
+
+        validator.build_messages = spy  # type: ignore[method-assign]
+
+        factory = _factory_from_scripts({"maya": []})
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+
+        assert len(captured) == 1
+        seeded = captured[0].seeded_npcs
+        # Only Maya -- Rex is retired and must be excluded.
+        assert seeded == [("maya", "Maya Luxembourg")]
+    finally:
+        engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # Summarizer ordering: runs AFTER last NPC turn
 # ---------------------------------------------------------------------------

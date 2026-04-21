@@ -511,6 +511,49 @@ def test_validator_correct_contradiction_of_wrong_player_guess_passes() -> None:
     assert isinstance(result.verdict, Pass)
 
 
+def test_validator_system_prompt_has_inline_voice_rule() -> None:
+    """Validator prompt must catch DM inline-voicing of seeded NPCs as
+    meta_break. Fixes the M7 'DM can still voice seeded NPCs inline'
+    non-goal -- the prompt now carries the enforcement the DM prompt
+    can't rely on models consistently following.
+    """
+    prompt = VALIDATOR_SYSTEM_PROMPT.lower()
+    assert "inline-voice" in prompt or "inline-voic" in prompt
+    assert "seeded npc" in prompt
+    assert "reported speech" in prompt or "paraphrase" in prompt
+
+
+def test_build_messages_renders_seeded_npcs_when_set() -> None:
+    """When `seeded_npcs` is non-empty, the user message must include a
+    SEEDED NPCs block with slug + name pairs so the LLM can attribute
+    quoted speech in DM narration."""
+    req = ValidatorRequest(
+        scene_description="Scene.",
+        player_input=None,
+        dm_narration="narration text",
+        rag_context=[],
+        seeded_npcs=[("maya", "Maya Luxembourg"), ("rex", "Rex Chen")],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    user = agent.build_messages(req)[1].content
+    assert "SEEDED NPCs" in user
+    assert "- maya" in user and "Maya Luxembourg" in user
+    assert "- rex" in user and "Rex Chen" in user
+
+
+def test_build_messages_omits_seeded_npcs_block_when_empty() -> None:
+    """Fresh campaign or no-delegation-factory path: block must be absent."""
+    req = ValidatorRequest(
+        scene_description="Scene.",
+        player_input=None,
+        dm_narration="narration",
+        rag_context=[],
+    )
+    agent = ValidatorAgent(chat_fn=_FakeChat(""), model="m")
+    user = agent.build_messages(req)[1].content
+    assert "SEEDED NPCs" not in user
+
+
 def test_build_messages_omits_canon_block_when_empty() -> None:
     req = ValidatorRequest(
         scene_description="A ripperdoc clinic.",

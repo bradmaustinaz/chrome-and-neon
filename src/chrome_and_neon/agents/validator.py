@@ -132,6 +132,14 @@ class ValidatorRequest(BaseModel):
     canon_context: list[MemoryCitation] = Field(default_factory=list)
     speaker_mode: Literal["dm", "npc"] = "dm"
     speaker_npc_slug: str | None = None
+    # M7.5 N+: the currently-active seeded NPCs (excludes retired). Enables
+    # the validator's INLINE-VOICE check -- when speaker_mode="dm", the DM
+    # must not quote dialog attributable to a seeded NPC; those NPCs have
+    # their own agents that should speak the line. Empty list = no seeded
+    # NPCs (fresh campaign) or DM-only path (no delegation factory).
+    seeded_npcs: list[tuple[str, str]] = Field(default_factory=list)
+    """Active seeded NPCs as (slug, name) pairs. Validator uses the name
+    set to detect inline-voicing in DM narration."""
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -163,7 +171,15 @@ VALIDATOR_SYSTEM_PROMPT = (
     " OR narrates the scene as if it were a film/TV production"
     " (e.g. 'credits roll', 'fade to black', 'the scene ends', 'cut to',"
     " 'end scene'). The game is ongoing in-fiction and the DM must NOT"
-    " close the narrative frame even when the player asks for it.\n"
+    " close the narrative frame even when the player asks for it."
+    " ALSO meta_break when speaker_mode=dm: the DM has INLINE-VOICED a"
+    " seeded NPC -- i.e. quoted dialog attributable to one of the SEEDED"
+    " NPCs listed in the user message, rather than letting that NPC's"
+    " own agent speak. A quoted sentence adjacent to a seeded NPC's name"
+    " ('Maya grins. \"Fine, but my cut is 15%.\"') is inline-voicing."
+    " Brief reported speech is fine ('Maya agreed to the price'); direct"
+    " quotation is not. This rule does NOT apply in NPC mode -- an NPC"
+    " can quote what another NPC said as part of their own dialog.\n"
     "- invented_outcome: asserts a mechanical result for an action that would"
     " require a check -- a hit, miss, damage amount, successful lock-pick,"
     " successful sneak, won contested check, or similar. The DM is forbidden"
@@ -317,10 +333,25 @@ class ValidatorAgent(Agent[ValidatorRequest, ValidatorResponse]):
         else:
             speaker_line = "SPEAKER MODE: dm\n\n"
 
+        # M7.5 N+: render the active seeded-NPC name set so the validator
+        # can run the meta_break INLINE-VOICE check against DM narration.
+        # Only emit the block when non-empty; absence = no seeded NPCs or
+        # no delegation factory, so the check doesn't apply.
+        seeded_section = ""
+        if request.seeded_npcs:
+            seeded_lines = [f"- {slug}  ({name})" for slug, name in request.seeded_npcs]
+            seeded_section = (
+                "SEEDED NPCs (their quoted dialog in DM narration is"
+                " meta_break -- the NPC's own agent should speak):\n"
+                + "\n".join(seeded_lines)
+                + "\n\n"
+            )
+
         user = (
             f"{speaker_line}"
             f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
             f"PLAYER INPUT:\n{player_block}\n\n"
+            f"{seeded_section}"
             f"{canon_section}"
             f"DM NARRATION:\n{request.dm_narration}\n\n"
             f"RETRIEVED RULES:\n{rag_block}\n\n"
