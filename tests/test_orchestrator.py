@@ -45,6 +45,137 @@ def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
 _run_dm_turn_module = sys.modules["chrome_and_neon.orchestrator.run_dm_turn"]
 
 
+# ---------------------------------------------------------------------------
+# _select_relevant_npcs (M7.5 N+ presence filter)
+# ---------------------------------------------------------------------------
+
+
+def test_select_relevant_npcs_returns_all_when_under_limit() -> None:
+    """No filtering when the active roster fits inside the limit."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol")
+    ]
+    result = _select_relevant_npcs(
+        roster, scene_description="empty scene.", player_input=None, limit=20
+    )
+    assert result == roster
+
+
+def test_select_relevant_npcs_none_limit_returns_all() -> None:
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol")
+    ]
+    result = _select_relevant_npcs(roster, scene_description="x", player_input=None, limit=None)
+    assert result == roster
+
+
+def test_select_relevant_npcs_name_match_wins(tmp_path: Path) -> None:
+    """When over limit, NPCs whose names appear in scene/player text rank
+    above those that don't. Tiebreaker alphabetical by slug."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol", "dave", "eve")
+    ]
+    # Only Bob and Dave show up in the scene -- they should rank first.
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Bob leans against the wall as Dave walks in.",
+        player_input=None,
+        limit=3,
+    )
+    top_slugs = [n.slug for n in result]
+    assert "bob" in top_slugs[:2]
+    assert "dave" in top_slugs[:2]
+
+
+def test_select_relevant_npcs_player_input_also_scores() -> None:
+    """Player input contributes to scoring -- asking about a specific NPC
+    should pull them into context even if the scene description didn't."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol", "dave", "eve")
+    ]
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="A quiet alley.",
+        player_input="Has anyone seen Carol lately?",
+        limit=2,
+    )
+    assert result[0].slug == "carol"
+
+
+def test_select_relevant_npcs_alphabetical_tiebreaker() -> None:
+    """When every NPC scores zero (no matches), alphabetical order wins."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("zeta", "alpha", "mike", "bravo", "omega")
+    ]
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Neon flickers on wet pavement.",
+        player_input=None,
+        limit=3,
+    )
+    assert [n.slug for n in result] == ["alpha", "bravo", "mike"]
+
+
+def test_select_relevant_npcs_slug_match_half_weight() -> None:
+    """Slug matches score positive but less than name matches."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    # One NPC's slug appears in scene; another's name appears.
+    roster = [
+        NPC(
+            slug="alpha",
+            name="Alpha Person",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        ),
+        NPC(
+            slug="beta",
+            name="Beta Person",
+            role="fixer",
+            pronouns="he/him",
+            dossier_text="x",
+        ),
+        NPC(
+            slug="carol",
+            name="Carol",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        ),
+    ]
+    # Name "Carol" matches (+3); slug "alpha" matches (+2); beta matches nothing (0).
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Carol walks past the alpha block.",
+        player_input=None,
+        limit=2,
+    )
+    # carol (3) should rank first, alpha (2) second.
+    assert [n.slug for n in result] == ["carol", "alpha"]
+
+
 class _ScriptedChat:
     """ChatFn that returns a scripted sequence of completion strings.
 

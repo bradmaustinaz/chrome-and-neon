@@ -21,3 +21,12 @@ hot_scene_summaries = 4
 [session]
 # When true, the summarizer rolls episodic → semantic memory at session end.
 consolidate_on_end = true
+
+[npc]
+# Max active (non-retired) NPCs to include in DMRequest.seeded_npcs per turn.
+# When the campaign has more than this, the orchestrator picks the most
+# relevant subset (by name/slug match against scene_description + player_input,
+# tiebroken alphabetically). Retired NPCs are always excluded regardless of
+# this limit. Raise to 1000+ to effectively disable the filter in campaigns
+# where all NPCs should always be visible.
+context_limit = 20

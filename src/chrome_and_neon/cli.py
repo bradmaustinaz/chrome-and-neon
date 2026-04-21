@@ -1014,6 +1014,7 @@ def narrate(
                     memory_top_k=settings.campaign.rag.top_k,
                     npc_agent_factory=_npc_agent_factory,
                     trace=trace,
+                    npc_context_limit=settings.campaign.npc.context_limit,
                 )
         except ValidatorExhaustedError as exc:
             cite = ""

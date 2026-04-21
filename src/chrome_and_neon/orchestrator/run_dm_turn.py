@@ -173,6 +173,58 @@ def _citation_fields(fail: Fail) -> tuple[str | None, int | None, str | None]:
     return fail.citation.book, fail.citation.page, fail.citation.section
 
 
+def _select_relevant_npcs(
+    active: list[NPC],
+    *,
+    scene_description: str,
+    player_input: str | None,
+    limit: int | None,
+) -> list[NPC]:
+    """Pick the most scene-relevant NPCs when the campaign has many.
+
+    Returns a subset of `active` sorted by relevance-descending, capped at
+    `limit`. When `limit` is None or `len(active) <= limit`, returns the
+    full list unchanged (cheap, no allocations beyond sort).
+
+    Relevance is a pure text-match heuristic -- no embedder call:
+    - +3 if the NPC's display name appears in the scene description.
+    - +3 if it appears in player_input.
+    - +2 if the slug appears in scene_description (e.g. "maya's office").
+    - +2 if the slug appears in player_input.
+    - Ties broken alphabetically by slug for determinism.
+
+    NPCs with score=0 (no text evidence they're relevant) fill remaining
+    slots in alphabetical order -- the DM needs SOMEONE to know about
+    even in a scene where no one's name happens to be mentioned.
+
+    Cheap enough to run every turn. When campaigns outgrow this
+    (e.g. 100+ NPCs or weirdly non-English text), an embedder-based
+    relevance score is the obvious upgrade path.
+    """
+    if limit is None or len(active) <= limit:
+        return list(active)
+
+    scene_lower = scene_description.lower()
+    player_lower = (player_input or "").lower()
+
+    def score(npc: NPC) -> int:
+        s = 0
+        name_lower = npc.name.lower()
+        slug_lower = npc.slug.lower()
+        if name_lower in scene_lower:
+            s += 3
+        if name_lower in player_lower:
+            s += 3
+        if slug_lower in scene_lower:
+            s += 2
+        if slug_lower in player_lower:
+            s += 2
+        return s
+
+    scored = sorted(active, key=lambda n: (-score(n), n.slug))
+    return scored[:limit]
+
+
 def run_dm_turn(
     *,
     request: DMRequest,
@@ -193,6 +245,7 @@ def run_dm_turn(
     npc_agent_factory: NpcAgentFactory | None = None,
     trace: TraceWriter | None = None,
     trace_path: str | None = None,
+    npc_context_limit: int | None = None,
 ) -> DMTurnResult:
     """Run one narrate turn with a bounded rejection-retry loop.
 
@@ -276,8 +329,22 @@ def run_dm_turn(
     seeded_npc_rows: list[NPC] = []
     seeded_slugs: set[str] = set()
     if npc_agent_factory is not None:
-        seeded_npc_rows = list_npcs(engine)
-        seeded_slugs = {n.slug for n in seeded_npc_rows}
+        all_active = list_npcs(engine)  # list_npcs filters retired_at=NULL by default
+        # Presence filter (M7.5 N+): when the campaign has more active NPCs
+        # than the configured limit, pick the most scene-relevant subset
+        # rather than flooding every DM prompt with the full roster.
+        # Heuristic is cheap: name/slug literal match against scene + player
+        # input, tie-broken alphabetically. Delegation still works against
+        # the full `seeded_slugs` set below, so a DM that somehow names an
+        # off-screen NPC still hits the pre-validator malformed path
+        # cleanly rather than silently succeeding.
+        seeded_npc_rows = _select_relevant_npcs(
+            all_active,
+            scene_description=request.scene_description,
+            player_input=request.player_input,
+            limit=npc_context_limit,
+        )
+        seeded_slugs = {n.slug for n in all_active}
         if seeded_npc_rows:
             request = request.model_copy(
                 update={
