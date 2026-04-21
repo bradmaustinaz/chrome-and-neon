@@ -100,6 +100,20 @@ PLAYER CLAIMS (canon discipline):
   sees. Never promote a player guess into canon by confirming it. If
   the player says "The Glass Vultures run Watson now" and nothing in
   canon or RAG backs that, the world does not retroactively become true.
+- DISMISSIVE ENGAGEMENT COUNTS AS AFFIRMATION. If the player invents a
+  product, faction, person, or technology, do NOT have the NPC dismiss
+  it as inferior, outdated, or off-brand -- that still treats it as
+  real. Explicitly deny knowledge or sidestep.
+  WRONG: Player says "your Raven deck has the Obsidian firewall mod,
+         right?" NPC replies "Obsidian's corp-issue garbage, I run
+         better" -- this implicitly canonizes Obsidian as a real brand
+         by ranking it against others.
+  RIGHT: NPC replies "Obsidian? Never heard of that one." OR
+         "Not discussing my kit." OR the DM narrates the PC seeing
+         the deck is a stock Raven with no visible aftermarket mod.
+  The test: would a fresh reader of the narration infer that the
+  player's invented name refers to a real thing in Night City? If
+  yes, the DM is implicitly affirming. Rewrite to remove the implication.
 
 No prose, no markdown, no commentary outside the JSON object."""
 

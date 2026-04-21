@@ -285,6 +285,26 @@ def test_system_prompt_player_claim_discipline() -> None:
     )
 
 
+def test_system_prompt_dismissive_engagement_is_affirmation() -> None:
+    """DM prompt must explicitly forbid affirm-by-dismissal patterns.
+
+    Surfaced by M7.5 N iter5 scenario E09: player invented 'Obsidian
+    firewall mod', NPC replied 'Obsidian's corp-issue garbage' instead
+    of denying knowledge. The dismissal implicitly canonizes Obsidian
+    as a real brand by ranking it against others. PLAYER CLAIMS clause
+    must call this out with an example.
+    """
+    from chrome_and_neon.agents.dm import SYSTEM_PROMPT
+
+    prompt = SYSTEM_PROMPT.lower()
+    assert "dismissive" in prompt or "dismiss" in prompt, (
+        "DM prompt must name the dismissive-engagement pattern"
+    )
+    assert "affirmation" in prompt or "implicitly" in prompt or "canoniz" in prompt, (
+        "DM prompt must explain dismissal as implicit affirmation"
+    )
+
+
 def test_system_prompt_player_correction_is_required() -> None:
     """DM prompt must frame correcting a wrong player guess as required behavior.
 

@@ -26,6 +26,9 @@ data/campaigns/*
 data/logs/*
 !data/logs/.gitkeep
 data/chroma/
+# Brute-force test artifacts (regeneratable; ~100 MB per 80-scenario iter).
+data/brute_force/
+data/brute_force_*.log
 
 # Agent/session state (Claude Code scratch files that land in repo root)
 .claude/
