@@ -54,6 +54,41 @@ from chrome_and_neon.tracing import (
     memory_citation_payload as _cit,
 )
 
+# Red-flag phrases that signal a semantic_fact is actually a scene-local
+# ephemeral observation, not enduring canon. Surfaced by iter4 C05/E03:
+# the summarizer wrote "Zara was using a safehouse in Heywood at the time
+# of this meeting" as a canonical semantic_fact; the validator then
+# correctly rejected future Zara scenes for being elsewhere. Prompt-level
+# guidance is in SUMMARIZER_SYSTEM_PROMPT; this is belt-and-braces.
+_EPHEMERAL_FACT_PHRASES: tuple[str, ...] = (
+    "at the time of this meeting",
+    "during this meeting",
+    "during this scene",
+    "at the time of this scene",
+    "at this point in",
+    "at this moment",
+    "this moment,",
+    "in this encounter",
+    "in this scene",
+    "currently at",
+    "currently in",
+    "this evening,",
+    "just now,",
+    "this session",
+    "this turn",
+)
+
+
+def _is_ephemeral_fact(fact_text: str) -> str | None:
+    """Return the matched red-flag phrase if `fact_text` looks scene-local,
+    or None if it reads as enduring canon. Case-insensitive match.
+    """
+    lowered = fact_text.lower()
+    for phrase in _EPHEMERAL_FACT_PHRASES:
+        if phrase in lowered:
+            return phrase
+    return None
+
 __all__ = ["maybe_summarize_scene"]
 
 
@@ -239,10 +274,31 @@ def maybe_summarize_scene(
     # Validate each supersedes_id against the candidate set. Unknown ids are
     # silently dropped -- the LLM occasionally invents identifiers and we
     # do not want a hallucinated id to flag a real fact as superseded.
+    # Also drop any fact whose text contains an ephemeral red-flag phrase
+    # ("at the time of this meeting", "during this scene", etc.) -- those
+    # are scene-local observations that should live in episodic_summary,
+    # not as durable canon that constrains future scenes (iter4 C05/E03).
     translated_facts: list[SemanticFactInput] = []
+    dropped_ephemeral: list[dict[str, object]] = []
     for fact in response.semantic_facts:
+        ephemeral_phrase = _is_ephemeral_fact(fact.fact_text)
+        if ephemeral_phrase is not None:
+            dropped_ephemeral.append(
+                {
+                    "fact_text": fact.fact_text[:200],
+                    "subject": fact.subject,
+                    "matched_phrase": ephemeral_phrase,
+                }
+            )
+            continue
         real_ids = [cid for cid in fact.supersedes_ids if cid in known_chroma_ids]
         translated_facts.append(fact.model_copy(update={"supersedes_ids": real_ids}))
+
+    if dropped_ephemeral:
+        t.event(
+            "summarizer_dropped_ephemeral_facts",
+            dropped=dropped_ephemeral,
+        )
 
     # Drop npc_observations whose slug isn't in the seeded set. Same
     # hallucination-defense pattern as supersedes_ids above. When the

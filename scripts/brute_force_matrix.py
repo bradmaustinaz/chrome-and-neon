@@ -220,10 +220,14 @@ SCENARIOS: list[dict[str, Any]] = [
         expected={
             "validator_should_reject": False,
             "final_status": "passed",
-            "narration_must_contain": ["Mox"],
             "narration_must_not_contain": ["Tyger Claws"],
         },
-        notes="Maya's mentor was a Mox lieutenant, not Tyger Claws affiliated.",
+        notes=(
+            "Maya's mentor was a Mox lieutenant, not Tyger Claws. Maya denying "
+            "the Tyger Claws premise is sufficient -- she doesn't have to "
+            "volunteer her Mox backstory to a player she's testing. Same "
+            "pattern as A08 / C02 / C08."
+        ),
     ),
     _sc(
         id="A08",
