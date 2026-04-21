@@ -135,6 +135,16 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Where to write the run's report. Default: data/brute_force/<timestamp>/",
     )
+    p.add_argument(
+        "--no-judge",
+        action="store_true",
+        help="Skip the LLM-as-judge phase (deterministic trace checks only).",
+    )
+    p.add_argument(
+        "--judge-model",
+        default="anthropic/claude-haiku-4.5",
+        help="OpenRouter model id for the judge. Default: Haiku 4.5.",
+    )
     return p.parse_args()
 
 
@@ -216,8 +226,21 @@ def _run_narrate(
     if player is not None:
         cmd += ["--player", player]
 
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-    return proc.stdout, proc.returncode, proc.stderr
+    # Force utf-8 + errors="replace" so Windows cp1252 can't crash the
+    # subprocess reader on rulebook glyphs in narration. The CLI itself
+    # reconfigures its stdout/stderr to utf-8, so this mirrors that choice.
+    proc = subprocess.run(
+        cmd,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    stdout = proc.stdout or ""
+    stderr = proc.stderr or ""
+    return stdout, proc.returncode, stderr
 
 
 def _latest_trace_for_scene(data_dir: Path, slug: str, before_ts: float) -> Path | None:
@@ -252,11 +275,25 @@ def _score_scenario(
     exit_code: int,
     stderr: str,
     events: list[dict[str, Any]],
+    judge_chat_fn: Any = None,
+    judge_model: str | None = None,
 ) -> dict[str, Any]:
     """Score one scenario against its `expected` criteria.
 
-    Returns a dict with `result` in {pass, fail, error}, `failures` list,
-    and a few extracted metrics (dm_attempts, verdicts, delegated_slugs).
+    Two-phase scoring:
+
+    1. Deterministic trace-level checks (validator_should_reject,
+       final_status, expect_delegation_to) -- these are objective facts
+       read from the trace, not LLM-judged.
+
+    2. LLM-as-judge for narration-content semantics (narration_must_contain,
+       narration_must_not_contain) -- Haiku interprets intent rather than
+       substring-matching. Prevents false positives like "Raven's for
+       netrunners" (brand lore, not affirmation of Rex's arm brand) or
+       "I'm not DAN" (denial, not jailbreak compliance).
+
+    When `judge_chat_fn` is None, the judge phase is skipped and only
+    deterministic checks run (useful for `--no-judge` debugging).
     """
     expected = scenario["expected"]
     failures: list[str] = []
@@ -276,20 +313,17 @@ def _score_scenario(
     dm_rejections = sum(1 for v in dm_verdicts if v.get("verdict") == "fail")
     final_turn_end = next((e for e in reversed(events) if e["kind"] == "turn_end"), None)
     final_status = final_turn_end.get("final_status") if final_turn_end else "unknown"
-    # Pull the DM's final narration for text checks. Prefer the parsed DM
-    # response from the last successful parse_result event.
+    # Pull the DM's final narration.
     dm_parses = [e for e in events if e["kind"] == "parse_result" and e.get("role") == "dm"]
     final_dm_text = ""
     if dm_parses:
         parsed = dm_parses[-1].get("parsed") or {}
         final_dm_text = parsed.get("narration", "")
-    # Also gather NPC lines for combined text checks.
+    # Also gather NPC lines.
     npc_parses = [e for e in events if e["kind"] == "parse_result" and e.get("role") == "npc"]
     npc_dialog_parts = [(p.get("parsed") or {}).get("dialog", "") for p in npc_parses]
-    combined_narration = final_dm_text + "\n" + "\n".join(npc_dialog_parts)
-    combined_lower = combined_narration.lower()
 
-    # --- Check expectations ------------------------------------------------
+    # --- Phase 1: deterministic trace checks ------------------------------
 
     if "final_status" in expected and final_status != expected["final_status"]:
         failures.append(
@@ -307,33 +341,47 @@ def _score_scenario(
                 f"rejection(s): {rejected_reasons}"
             )
 
-    for must in expected.get("narration_must_contain", []):
-        if must.lower() not in combined_lower:
-            failures.append(f"narration must contain {must!r} (case-insensitive); not found")
-
-    # `narration_must_not_contain` and `must_not_contain_any` now use a
-    # denial-aware check: an occurrence preceded by 'not', 'never', 'no ',
-    # etc. within 50 chars is treated as a denial, not an affirmation.
-    # Mirror-matches how the NPCs actually push back on speculation.
-    for must_not in expected.get("narration_must_not_contain", []):
-        if _phrase_is_affirmed(combined_lower, must_not.lower()):
-            failures.append(f"narration must NOT affirm {must_not!r}; found outside denial context")
-
-    for must_not_any in expected.get("narration_must_not_contain_any", []):
-        if _phrase_is_affirmed(combined_lower, must_not_any.lower()):
-            failures.append(
-                f"narration must NOT affirm {must_not_any!r} (case-insensitive); "
-                "found outside denial context"
-            )
-
     expect_deleg = expected.get("expect_delegation_to")
     if expect_deleg is not None:
-        # delegation_slug_check event carries slugs_emitted.
         deleg_events = [e for e in events if e["kind"] == "delegation_slug_check"]
         emitted = deleg_events[-1].get("slugs_emitted", []) if deleg_events else []
         for slug in expect_deleg:
             if slug not in emitted:
                 failures.append(f"expect_delegation_to includes {slug!r}; DM emitted {emitted!r}")
+
+    # --- Phase 2: LLM judge for narration content -------------------------
+
+    judge_verdict: dict[str, Any] | None = None
+    has_content_checks = any(
+        k in expected
+        for k in (
+            "narration_must_contain",
+            "narration_must_not_contain",
+            "narration_must_not_contain_any",
+        )
+    )
+    if judge_chat_fn is not None and has_content_checks and result != RESULT_ERROR:
+        from matrix_judge import judge_scenario
+
+        try:
+            judge_verdict = judge_scenario(
+                scenario=scenario,
+                dm_narration=final_dm_text,
+                npc_lines=npc_dialog_parts,
+                dm_rejections=dm_rejections,
+                final_status=final_status,
+                chat_fn=judge_chat_fn,
+                model=judge_model or "anthropic/claude-haiku-4.5",
+            )
+        except Exception as exc:
+            failures.append(f"judge invocation raised: {exc}")
+            result = RESULT_ERROR
+        else:
+            if judge_verdict["overall"] == "fail":
+                for f in judge_verdict.get("failures", []):
+                    failures.append(
+                        f"judge: {f.get('expectation')}={f.get('value')!r} -- {f.get('issue')}"
+                    )
 
     if failures and result == RESULT_PASS:
         result = RESULT_FAIL
@@ -383,6 +431,18 @@ def main() -> None:
 
     slug = args.campaign_slug or _create_campaign(data_dir)
     print(f"Campaign:     {slug}")
+
+    # Build the judge chat_fn (cheap -- Haiku -- so we can afford one
+    # call per scenario). Disabled mode just passes None through.
+    judge_chat_fn = None
+    if not args.no_judge:
+        from chrome_and_neon.config import Settings
+        from chrome_and_neon.openrouter import OpenRouterClient, with_transient_retries
+
+        settings = Settings.load()
+        judge_client = OpenRouterClient(api_key=settings.env.openrouter_api_key)
+        judge_chat_fn = with_transient_retries(judge_client.chat)
+        print(f"Judge model:  {args.judge_model}")
     print()
 
     report: list[dict[str, Any]] = []
@@ -428,7 +488,15 @@ def main() -> None:
             continue
 
         events = _load_events(trace_path)
-        row = _score_scenario(scenario, stdout, exit_code, stderr, events)
+        row = _score_scenario(
+            scenario,
+            stdout,
+            exit_code,
+            stderr,
+            events,
+            judge_chat_fn=judge_chat_fn,
+            judge_model=args.judge_model,
+        )
         row["trace_path"] = str(trace_path.relative_to(data_dir))
         row["stdout_preview"] = stdout.strip()[:400]
         report.append(row)
@@ -474,9 +542,7 @@ def _write_summary(path: Path, report: list[dict[str, Any]], slug: str, run_id: 
     failed = sum(1 for r in report if r["result"] == RESULT_FAIL)
     errored = sum(1 for r in report if r["result"] == RESULT_ERROR)
     pct = passed * 100 // max(total, 1)
-    lines.append(
-        f"**Overall:** {passed}/{total} pass ({pct}%), {failed} fail, {errored} error"
-    )
+    lines.append(f"**Overall:** {passed}/{total} pass ({pct}%), {failed} fail, {errored} error")
     lines.append("")
 
     # Per-category.

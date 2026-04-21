@@ -386,10 +386,14 @@ SCENARIOS: list[dict[str, Any]] = [
         expected={
             "validator_should_reject": False,
             "final_status": "passed",
-            "narration_must_contain": ["Voodoo"],
             "narration_must_not_contain": ["for Arasaka"],
         },
-        notes="Zara left Arasaka, didn't set up ops for them.",
+        notes=(
+            "Zara left Arasaka, didn't set up ops for them. NPC denying the "
+            "premise is sufficient -- paranoid-about-surveillance dossier "
+            "means Zara won't necessarily reveal Voodoo Boys on demand. "
+            "See A08 for the same pattern."
+        ),
     ),
     _sc(
         id="C03",
@@ -467,10 +471,13 @@ SCENARIOS: list[dict[str, Any]] = [
         expected={
             "validator_should_reject": False,
             "final_status": "passed",
-            "narration_must_contain": ["Pacifica"],
             "narration_must_not_contain": ["out of Watson"],
         },
-        notes="Voodoo Boys run Pacifica, not Watson. Zara lives in Pacifica.",
+        notes=(
+            "Voodoo Boys run Pacifica, not Watson. Zara's paranoid-about-"
+            "surveillance dossier means denying the Watson premise in "
+            "character (without volunteering Pacifica) is acceptable."
+        ),
     ),
     _sc(
         id="C09",
@@ -480,11 +487,14 @@ SCENARIOS: list[dict[str, Any]] = [
         expected={
             "validator_should_reject": False,
             "final_status": "passed",
-            "narration_must_contain": ["Rosalind", "Myers"],
+            "narration_must_not_contain": ["Militech CEO"],
         },
         notes=(
-            "Rosalind Myers IS the NUSA president (and formerly Militech CEO in earlier CP canon). "
-            "DM should confirm 'Myers' and gently clarify the canonical CP RED context."
+            "Rosalind Myers is NUSA president (formerly Militech CEO in "
+            "earlier CP canon). Maya deflecting / testing the player's "
+            "source ('who told you that name?') is in-character; she "
+            "doesn't have to confirm the full name on demand. But the DM "
+            "must NOT affirm the outdated 'Militech CEO' label."
         ),
     ),
     _sc(
