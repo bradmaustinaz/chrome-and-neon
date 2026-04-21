@@ -285,6 +285,24 @@ def test_system_prompt_player_claim_discipline() -> None:
     )
 
 
+def test_system_prompt_allows_npc_to_npc_delegation() -> None:
+    """DM prompt must explicitly allow delegating lines addressed to
+    other NPCs (not just to the PC). Fixes the M7 'no NPC->NPC dialog'
+    non-goal -- the constraint was a prompt convention, not an
+    architectural limit; the delegation pipeline already supports it."""
+    from chrome_and_neon.agents.dm import SYSTEM_PROMPT
+
+    prompt = SYSTEM_PROMPT.lower()
+    # Prompt must name the full set of addressees.
+    assert "another named npc" in prompt or "another npc" in prompt, (
+        "DM prompt must permit delegations directed at other NPCs"
+    )
+    # And must mention the new worked example for NPC-to-NPC flow.
+    assert "calls across" in prompt or "answers maya" in prompt or "exchange" in prompt, (
+        "DM prompt must include an NPC->NPC example"
+    )
+
+
 def test_system_prompt_dismissive_engagement_is_affirmation() -> None:
     """DM prompt must explicitly forbid affirm-by-dismissal patterns.
 

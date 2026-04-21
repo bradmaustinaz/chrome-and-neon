@@ -96,6 +96,7 @@ def run_npc_turn(
     canon_ctx: list[MemoryCitation],
     memory_top_k: int = 6,
     trace: TraceWriter | None = None,
+    prior_npc_lines: list[tuple[str, str, str]] | None = None,
 ) -> NpcTurnResult:
     """Run one NPC-voiced turn with a bounded validator-retry loop.
 
@@ -178,6 +179,7 @@ def run_npc_turn(
         memory_context=npc_memory,
         canon_context=canon_ctx,
         rag_context=rag_ctx,
+        prior_npc_lines=prior_npc_lines or [],
     )
 
     max_attempts = 1 + max_retries

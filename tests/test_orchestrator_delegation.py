@@ -321,6 +321,89 @@ def test_two_delegations_spawn_two_npc_turns(tmp_path: Path) -> None:
         engine.dispose()
 
 
+def test_second_npc_in_turn_sees_first_npcs_dialog(tmp_path: Path) -> None:
+    """When the DM delegates two NPC lines in one turn, the second NPC's
+    request must include the first NPC's dialog in `prior_npc_lines` so
+    the second NPC can react naturally (M7 'no NPC->NPC dialog' non-goal
+    lift). Rendered into the second NPC's user message under the
+    'PRIOR NPC LINES THIS TURN' header."""
+    engine, store, embedder, session_id, scene_id = _mk_env(tmp_path)
+    try:
+        create_npc(
+            engine,
+            slug="maya",
+            name="Maya",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        )
+        create_npc(
+            engine,
+            slug="rex",
+            name="Rex",
+            role="solo",
+            pronouns="he/him",
+            dossier_text="x",
+        )
+
+        dm_chat = _ScriptedChat(
+            [
+                _dm_json(
+                    "The alley is tense.",
+                    delegated_lines=[
+                        {"npc_slug": "maya", "context": "Maya calls to Rex."},
+                        {"npc_slug": "rex", "context": "Rex answers Maya."},
+                    ],
+                )
+            ]
+        )
+        val_chat = _ScriptedChat(
+            [
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # DM
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # Maya
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',  # Rex
+            ]
+        )
+        dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
+        validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
+        factory = _factory_from_scripts(
+            {
+                "maya": [_npc_json('"Rex, the backup ready?"')],
+                "rex": [_npc_json('"Always."')],
+            }
+        )
+
+        run_dm_turn(
+            request=DMRequest(scene_description="Scene."),
+            dm_agent=dm_agent,
+            validator_agent=validator,
+            rag_query=_stub_rag,
+            engine=engine,
+            scene_id=scene_id,
+            session_id=session_id,
+            campaign_slug=SLUG,
+            max_retries=3,
+            memory_store=store,
+            embedder=embedder,
+            npc_agent_factory=factory,
+        )
+
+        # The second NPC (rex) must have seen maya's line in its user message.
+        rex_fake = factory.fakes["rex"]  # type: ignore[attr-defined]
+        assert len(rex_fake.messages_seen) >= 1, "rex's agent was invoked"
+        rex_user_msg = rex_fake.messages_seen[0][1].content
+        assert "PRIOR NPC LINES THIS TURN" in rex_user_msg
+        assert "Rex, the backup ready?" in rex_user_msg
+        assert "Maya" in rex_user_msg
+
+        # Maya, being first, must NOT see a prior-lines block.
+        maya_fake = factory.fakes["maya"]  # type: ignore[attr-defined]
+        maya_user_msg = maya_fake.messages_seen[0][1].content
+        assert "PRIOR NPC LINES THIS TURN" not in maya_user_msg
+    finally:
+        engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # Unseeded slug -> MALFORMED retry
 # ---------------------------------------------------------------------------

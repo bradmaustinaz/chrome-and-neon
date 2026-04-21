@@ -194,6 +194,43 @@ def test_build_messages_renders_rag_context_when_present() -> None:
     assert "Fixers deal in favors" in user
 
 
+def test_system_prompt_allows_npc_to_address_anyone() -> None:
+    """NPC prompt must allow dialog addressed to any present entity --
+    the PC, another named NPC, unnamed characters, or self/room. Fixes
+    the 'no NPC->NPC dialog' M7 non-goal. Also needs to reference the
+    PRIOR NPC LINES block so the LLM knows it may see peer dialog."""
+    req = _base_req()
+    agent = NPCAgent(chat_fn=_FakeChat(""), model="m", npc=req)
+    system = agent.build_messages(req)[0].content.lower()
+    assert "address" in system or "addressed" in system
+    assert "another named npc" in system or "another npc" in system
+    assert "prior npc lines" in system
+
+
+def test_build_messages_renders_prior_npc_lines_when_present() -> None:
+    """When an earlier NPC in the same turn has already spoken, the later
+    NPC's user message must include their dialog so it can react
+    naturally. Each entry renders as 'Name (slug): "dialog"'."""
+    req = _base_req(
+        prior_npc_lines=[
+            ("maya", "Maya Luxembourg", "Rex, tell me the backup's ready."),
+        ]
+    )
+    agent = NPCAgent(chat_fn=_FakeChat(""), model="m", npc=req)
+    user = agent.build_messages(req)[1].content
+    assert "PRIOR NPC LINES THIS TURN" in user
+    assert "Maya Luxembourg" in user
+    assert "tell me the backup's ready" in user
+
+
+def test_build_messages_omits_prior_npc_lines_when_empty() -> None:
+    """First NPC delegation in a turn has no prior lines -- block omitted."""
+    req = _base_req()
+    agent = NPCAgent(chat_fn=_FakeChat(""), model="m", npc=req)
+    user = agent.build_messages(req)[1].content
+    assert "PRIOR NPC LINES THIS TURN" not in user
+
+
 def test_build_messages_omits_optional_blocks_when_empty() -> None:
     req = _base_req()
     agent = NPCAgent(chat_fn=_FakeChat(""), model="m", npc=req)

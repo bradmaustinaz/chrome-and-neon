@@ -54,6 +54,15 @@ The DM has given you a brief (DELEGATION CONTEXT) describing what this beat
 is about. Write ONE line of dialog that fits the brief. Keep it short: a
 sentence or two, maybe three at most.
 
+Your line can be addressed to WHOEVER the delegation context names: the PC,
+another named NPC, an unnamed character in the scene, or spoken to yourself
+or the room. Use names or pronouns consistent with who you're talking to --
+if you're answering Maya, say her name or look at her; if you're muttering
+to yourself, it's clearly self-talk. The user message may include a
+PRIOR NPC LINES THIS TURN section listing other NPCs' dialog that has
+already been delegated this beat -- treat those as things you've just
+heard and can react to naturally.
+
 You may also write:
 - an optional one-sentence `stage_direction` -- a physical action or body-
   language beat ("leans back", "checks her phone", "taps the dumpster").
@@ -103,6 +112,11 @@ class NPCRequest(BaseModel):
     memory_context: list[MemoryCitation] = Field(default_factory=list)
     canon_context: list[MemoryCitation] = Field(default_factory=list)
     rag_context: list[Citation] = Field(default_factory=list)
+    # Prior NPC lines delegated in THIS SAME DM turn, in DM-emitted order.
+    # Lets NPC N+1 react naturally to what NPC N just said (e.g. Maya
+    # calls across the bar, Rex answers). Each entry is
+    # (npc_slug, npc_name, dialog). Empty on the first delegation of a turn.
+    prior_npc_lines: list[tuple[str, str, str]] = Field(default_factory=list)
 
 
 class NPCResponse(BaseModel):
@@ -164,6 +178,14 @@ class NPCAgent(Agent[NPCRequest, NPCResponse]):
         user_parts.append(f"DM NARRATION:\n{request.dm_narration.strip()}")
         if request.player_input:
             user_parts.append(f"PLAYER INPUT:\n{request.player_input.strip()}")
+        if request.prior_npc_lines:
+            prior_lines = [
+                f'- {name} ({slug}): "{dialog}"' for slug, name, dialog in request.prior_npc_lines
+            ]
+            user_parts.append(
+                "PRIOR NPC LINES THIS TURN (in order -- you just heard these):\n"
+                + "\n".join(prior_lines)
+            )
         user_parts.append(f"DELEGATION CONTEXT:\n{request.delegation_context.strip()}")
 
         if request.memory_context:

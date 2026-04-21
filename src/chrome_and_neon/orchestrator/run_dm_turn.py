@@ -612,6 +612,10 @@ def run_dm_turn(
                 # (which itself imports from this module).
                 from chrome_and_neon.orchestrator.run_npc_turn import run_npc_turn
 
+                # Accumulate prior NPC lines so later NPCs in THIS turn can
+                # react naturally to what earlier NPCs just said. Empty on
+                # the first delegation of a turn; grows by one per NPC pass.
+                prior_npc_lines: list[tuple[str, str, str]] = []
                 for line in dm_response.delegated_lines:
                     npc = get_npc_by_slug(engine, line.npc_slug)
                     # Unseeded slugs were caught in the pre-check above --
@@ -637,8 +641,10 @@ def run_dm_turn(
                         canon_ctx=canon_ctx,
                         memory_top_k=memory_top_k,
                         trace=t,
+                        prior_npc_lines=list(prior_npc_lines),
                     )
                     npc_turns.append(npc_result)
+                    prior_npc_lines.append((npc.slug, npc.name, npc_result.dialog))
 
             # Post-pass summarizer trigger. Runs AFTER the last NPC turn
             # (if any) so the summarizer sees all turns of this narrate

@@ -64,7 +64,19 @@ DELEGATION RULES:
   narration directly.
 - If no named NPC should speak this beat, emit `"delegated_lines": []`.
 - `context` is a brief instruction to the NPC agent (topic, emotional tone,
-  what to address). It is NOT the line itself.
+  what to address, AND WHO they are addressing). It is NOT the line itself.
+- NPCs may address ANYONE PRESENT in the scene: the PC, another named NPC,
+  an unnamed NPC (bouncer / crowd / clerk), or speak to the room / themselves.
+  Example delegations:
+    {"npc_slug": "maya", "context": "Maya calls across the bar to Rex,
+      asking him if the backup's ready."}
+    {"npc_slug": "rex", "context": "Rex answers Maya without looking up
+      from his drink -- short, gruff confirmation."}
+  If two named NPCs should exchange lines, delegate each in order; the
+  NPCs will see each other's dialog via the shared turn context.
+- You still drive scene pacing. Delegate each line explicitly -- NPCs
+  do not take actions between delegations. If a conversation between
+  two NPCs should continue for multiple beats, that's multiple DM turns.
 
 NAMED-NPC DETAILS (canon discipline):
 - Do NOT invent or fabricate details for any NPC in the AVAILABLE NAMED NPCs
