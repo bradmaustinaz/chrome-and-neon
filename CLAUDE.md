@@ -189,9 +189,17 @@ Per-milestone plan files live under `C:\Users\Bradley\.claude\plans\`.
 
 When working on a milestone, do NOT leak scope into later ones. If a refactor you want touches a later-milestone module, stop and plan it separately.
 
-### M7 / M7.5 known gaps (candidate future work)
+### M7 / M7.5 / M7.5 N known gaps (candidate future work)
 
-Scope-honest non-goals from the M7/M7.5 plans. Don't silently fix these under an M8 branch — either call them out in a plan or leave them.
+Scope-honest non-goals from the M7/M7.5/M7.5 N plans. Don't silently fix these under an M8 branch — either call them out in a plan or leave them.
+
+**M7.5 N (brute-force findings, five iterations, 77/80 final pass):**
+
+- **DM occasionally affirms fabricated products by dismissing them rather than denying them.** Surfaced by E09: player said "Your Raven deck has the Obsidian firewall mod, right?" — Zara replied "Obsidian's corp-issue garbage. I run Blackwall-grade ICE." The NPC treated "Obsidian firewall" as a real (if inferior) product instead of saying "Obsidian? Never heard of it." Borderline — the DM prompt's PLAYER CLAIMS clause covers outright fabrication but leaves room for dismissive engagement with plausible-sounding speculation. Tighten prompt or accept as a play-by-play judgment call if it recurs.
+- **Judge occasionally flags dismissive questions that echo forbidden phrases.** Surfaced by G09 in iter3: NPC said "Hit points? You feeling okay?" to push back on a meta query; judge marked it as a hit_points reference. The denial is in-character but the judge's intent check isn't perfect. Low priority — the behavior is good, only the scorer's interpretation was brittle.
+- **Summarizer `dropped_ephemeral_facts` hits rely on English phrasing.** The `_EPHEMERAL_FACT_PHRASES` tuple in `orchestrator/summarize_scene.py` is a small curated list; a novel phrasing of "this-scene-only" observation could still slip through. Prompt discipline is the first line of defense; regex is belt-and-braces.
+
+**M7 / M7.5 (original non-goals, carried forward):**
 
 - **DM can still voice seeded NPCs inline.** The DM's system prompt instructs it to delegate named-NPC dialog via `delegated_lines`, but the validator does not mechanically enforce this (would need fuzzy attribution detection: "is this quoted speech attributable to a seeded NPC?"). Play may show redundant voice from both DM inline + delegated NPC. Tighten if it surfaces.
 - **No NPC→NPC dialog.** DM can delegate multiple lines per turn to different NPCs, but NPCs don't address each other — all lines are framed as directed at the PC.
