@@ -271,20 +271,35 @@ turn (unterminated final line is skipped, not a parse error).
 
 ---
 
-## Replay (planned)
+## Replay (shipped M7.5 N+)
 
-`scripts/replay_trace.py` (future work) will read a `turn_<id>.jsonl`,
-construct a scripted `chat_fn` backed by the captured raw completions in
-order, and re-run the orchestrator to compare final state. Use cases:
+`scripts/replay_trace.py` reads a `turn_<id>.jsonl` and offers two modes:
+
+- `summarize` — pure parser: renders a chronological timeline of every
+  LLM call, verdict, state mutation, and summarizer event with
+  `elapsed_ms` prefixes, plus an aggregate event-kind counter and the
+  final DM narration + NPC lines. No API calls, no engine setup — use
+  it to investigate any captured turn cold.
+- `replay` — re-runs the turn against a scripted `chat_fn` that plays
+  back the captured raw completions in order, then compares the re-run's
+  final narration + attempt count + NPC turn count against what the
+  trace recorded; non-zero exit on divergence. Routes LLM calls by
+  system-prompt content (same heuristic the brute-force harness uses).
+  Memory + RAG queries fall through to the live store, so drift in
+  external state between capture and replay surfaces as divergence —
+  in scope for regression testing (fix changes logic + prompt, live
+  state stays the same).
+
+Use cases:
 
 - Fix a prompt → rerun against a broken turn → confirm no rejection.
 - Introduce a new validator category → check it doesn't false-trigger on
   past clean turns.
 - Benchmark alternative models against the same canned inputs.
 
-The trace format is already replay-ready: every `llm_call` + `llm_response`
-pair captures what the API saw and returned, and memory/RAG queries
-cache their results in the same file.
+The trace format is replay-ready by design: every `llm_call` +
+`llm_response` pair captures what the API saw and returned, and memory
+/ RAG queries cache their results in the same file.
 
 ---
 

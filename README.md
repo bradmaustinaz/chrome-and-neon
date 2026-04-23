@@ -2,7 +2,7 @@
 
 A single-player, text-based **Cyberpunk RED** TRPG engine. You play one PC; a DM agent and per-NPC agents running on [OpenRouter](https://openrouter.ai) voice everything else. A deterministic rules engine owns all mechanics. A validator agent silently rejects and retries outputs that break rules or canon — drift never reaches you.
 
-**Status:** pre-alpha. M0 scaffold only.
+**Status:** pre-alpha. M0–M7.5 N+ shipped (rules engine, persistence, RAG, validator, memory, NPC agents with dossier canon + pronouns + reasoning discipline + observability). M8 (Netrunning + Role abilities) is next; M9 (TUI) and M10 (character creation) follow. See [CLAUDE.md](CLAUDE.md) for per-milestone detail.
 
 ## Install
 

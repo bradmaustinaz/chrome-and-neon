@@ -1,24 +1,34 @@
 """Validator agent — silent referee for DM/NPC output.
 
-Emits `Pass` or `Fail(category, reason, citation?)` given the DM's narration,
-the scene it narrates into, the player's last input, and retrieved rules
-chunks (M5 canon sources). The orchestrator consumes the verdict and drives
-retry on fail.
+Emits `Pass` or `Fail(category, reason, citation?)` given the scene, the
+player's last input, the narration under review, retrieved rules chunks,
+and canon context. The orchestrator consumes the verdict and drives retry
+on fail.
 
-For M5 the validator checks four rule types:
-- meta_break
-- invented_outcome
-- rule_contradiction   (citation required)
-- scene_contradiction
+Rejection categories:
 
-M6/C11 adds a fifth category:
-- canon_contradiction  (no rulebook citation — quoted canon text in reason)
+- `meta_break` — breaks character, refers to being an AI/LLM, addresses
+  the player as a reader, narrates scene-ending film language ("fade to
+  black"), or (DM mode only) inline-voices a seeded NPC whose own agent
+  should speak (M7.5 N+).
+- `invented_outcome` — asserts a mechanical result that would require a
+  check (hit/miss, damage, successful sneak). The DM is forbidden from
+  resolving checks.
+- `rule_contradiction` — contradicts a specific rule in the retrieved
+  rules chunks. Citation REQUIRED.
+- `scene_contradiction` — contradicts the scene description.
+- `canon_contradiction` (M6+) — contradicts established semantic memory,
+  the speaking NPC's own prior observations (in NPC mode), or a dossier
+  fact about a seeded NPC (M7.5). Pronoun mismatches fall here too.
 
-`malformed` is reserved for the orchestrator to synthesize when the DM's own
-output can't be parsed — the validator never emits it.
+`malformed` is reserved for the orchestrator to synthesize when the DM's
+own output can't be parsed — the validator never emits it.
 
-Tasks 7-8 add the `ValidatorAgent` class, `parse_response`, `build_messages`,
-and the system prompt. Task 6 is types only.
+M7.5 N added reasoning discipline: `ValidatorResponse` emits `reasoning`
+BEFORE `verdict` (schema ordering prevents mid-verdict drift). The
+`is_self_contradictory()` helper lets the orchestrator downgrade a
+drift-Fail whose reasoning concluded "consistent" to a Pass with a
+trace event rather than killing the turn on protocol error.
 """
 
 from __future__ import annotations
