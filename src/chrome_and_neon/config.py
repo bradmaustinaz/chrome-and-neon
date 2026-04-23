@@ -95,6 +95,7 @@ class ModelsConfig(BaseModel):
     npc: RoleModel
     validator: RoleModel
     summarizer: RoleModel
+    dossier_extractor: RoleModel
     embedder: EmbedderConfig
 
 
@@ -130,11 +131,24 @@ class SessionConfig(BaseModel):
     consolidate_on_end: bool = True
 
 
+class NpcConfig(BaseModel):
+    """NPC-scene scaling knobs (M7.5 N+)."""
+
+    # When the campaign has more active (non-retired) NPCs than this limit,
+    # the orchestrator picks the most relevant subset per turn rather than
+    # flooding the DM prompt. Each NPC in `seeded_npcs` costs ~60 prompt
+    # tokens of pronouns/personality + potentially dossier-canon lookups,
+    # so beyond ~20 the prompt bloat and per-turn cost become significant.
+    # Set to a very large number (e.g. 1000) to disable the filter.
+    context_limit: int = Field(default=20, ge=1)
+
+
 class CampaignConfig(BaseModel):
     validator: ValidatorConfig = Field(default_factory=ValidatorConfig)
     rag: RagConfig = Field(default_factory=RagConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
     session: SessionConfig = Field(default_factory=SessionConfig)
+    npc: NpcConfig = Field(default_factory=NpcConfig)
 
 
 def load_campaign_config(path: Path) -> CampaignConfig:

@@ -10,6 +10,7 @@ from chrome_and_neon.state.db import (
     set_active_slug,
 )
 from chrome_and_neon.state.models import (
+    NPC,
     Campaign,
     MemoryRecord,
     Scene,
@@ -26,11 +27,14 @@ from chrome_and_neon.state.repo import (
     close_open_scene,
     close_open_session,
     create_campaign,
+    create_npc,
     ensure_open_session_and_scene,
     fetch_unsummarized_turns,
     find_open_session_and_scene,
+    get_npc_by_slug,
     get_scene,
     list_campaigns,
+    list_npcs,
     mark_turns_summarized,
     record_memory_record,
     record_turn,
@@ -40,6 +44,7 @@ from chrome_and_neon.state.repo import (
 )
 
 __all__ = [
+    "NPC",
     "Campaign",
     "CampaignExistsError",
     "CampaignInfo",
@@ -55,13 +60,16 @@ __all__ = [
     "close_open_scene",
     "close_open_session",
     "create_campaign",
+    "create_npc",
     "ensure_open_session_and_scene",
     "fetch_unsummarized_turns",
     "find_open_session_and_scene",
     "get_active_slug",
+    "get_npc_by_slug",
     "get_scene",
     "init_db",
     "list_campaigns",
+    "list_npcs",
     "mark_turns_summarized",
     "open_engine",
     "record_memory_record",

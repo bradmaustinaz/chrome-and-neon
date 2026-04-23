@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from chrome_and_neon.state.models import (
+    NPC,
     Campaign,
     MemoryRecord,
     Scene,
@@ -77,6 +78,132 @@ class TestSchemaInstantiation:
         t = Turn(scene_id=1, ordinal=1, narration="x")
         assert t.summarized_at is None
 
+    def test_turn_speaker_npc_slug_default_none(self) -> None:
+        # M7: None = DM narration (pre-M7 status quo); a slug = that NPC spoke
+        # this turn.
+        t = Turn(scene_id=1, ordinal=1, narration="x")
+        assert t.speaker_npc_slug is None
+
+    def test_turn_speaker_npc_slug_nullable(self) -> None:
+        col = Turn.__table__.columns["speaker_npc_slug"]
+        assert col.nullable is True
+
+
+class TestNPC:
+    def test_table_name_and_fields(self) -> None:
+        assert NPC.__tablename__ == "npc"
+        names = {col.name for col in NPC.__table__.columns}
+        assert names == {
+            "id",
+            "slug",
+            "name",
+            "role",
+            "pronouns",
+            "personality_notes",
+            "dossier_text",
+            "model_override",
+            "retired_at",
+            "temperature_override",
+            "created_at",
+        }
+
+    def test_pronouns_required(self) -> None:
+        """Pronouns are a structured field, not inferred from dossier prose.
+
+        SQLModel `table=True` classes skip Pydantic's __init__ validation, so
+        we test the schema via model_validate which does run validators. At
+        the application layer, repo.create_npc re-checks pronouns with an
+        explicit non-empty assertion."""
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError):
+            NPC.model_validate(
+                {
+                    "slug": "kai",
+                    "name": "Kai",
+                    "role": "netrunner",
+                    "dossier_text": "x",
+                    # pronouns omitted -- must fail
+                }
+            )
+
+    def test_pronouns_stored(self) -> None:
+        npc = NPC(
+            slug="kai",
+            name="Kai",
+            role="netrunner",
+            pronouns="they/them",
+            personality_notes="Talks fast when stressed; corpo-wary.",
+            dossier_text="x",
+        )
+        assert npc.pronouns == "they/them"
+
+    def test_personality_notes_stored(self) -> None:
+        """personality_notes is DM-side tone guidance, NOT validator canon.
+        Stored verbatim on NPC row, passed to DM prompt via NpcSummary.
+        Empty string is valid (dossier with no personality hints)."""
+        npc = NPC(
+            slug="kai",
+            name="Kai",
+            role="netrunner",
+            pronouns="they/them",
+            personality_notes="",  # trivial dossier yields empty string
+            dossier_text="x",
+        )
+        assert npc.personality_notes == ""
+
+    def test_slug_indexed_and_unique(self) -> None:
+        col = NPC.__table__.columns["slug"]
+        assert col.unique is True
+        assert col.index is True
+
+    def test_minimal_instantiation(self) -> None:
+        npc = NPC(
+            slug="maya",
+            name="Maya Luxembourg",
+            role="fixer",
+            pronouns="she/her",
+            personality_notes="Gruff and cautious.",
+            dossier_text="Runs a shop out of The Afterlife.",
+        )
+        assert npc.slug == "maya"
+        assert npc.name == "Maya Luxembourg"
+        assert npc.role == "fixer"
+        assert npc.pronouns == "she/her"
+        assert npc.model_override is None
+        assert npc.temperature_override is None
+        assert isinstance(npc.created_at, datetime)
+        assert npc.created_at.tzinfo is UTC
+
+    def test_slug_accepts_hyphens_and_digits(self) -> None:
+        # NPC.slug regex is enforced at repo.create_npc time (see
+        # test_state_repo.py / test_state_npc.py) — the model itself takes any
+        # string. This test documents that the shape {lowercase, digits, hyphens}
+        # is the intended valid form.
+        npc = NPC(
+            slug="rex-42",
+            name="Rex 42",
+            role="solo",
+            pronouns="he/him",
+            personality_notes="",
+            dossier_text="An old solo.",
+        )
+        assert npc.slug == "rex-42"
+
+    def test_model_and_temperature_overrides(self) -> None:
+        npc = NPC(
+            slug="rex",
+            name="Rex Chen",
+            role="solo",
+            pronouns="he/him",
+            personality_notes="",
+            dossier_text="x",
+            model_override="anthropic/claude-opus-4-7",
+            temperature_override=0.5,
+        )
+        assert npc.model_override == "anthropic/claude-opus-4-7"
+        assert npc.temperature_override == 0.5
+
 
 class TestValidationAttempt:
     def test_table_name_and_fields(self) -> None:
@@ -95,6 +222,8 @@ class TestValidationAttempt:
             "citation_section",
             "validator_model",
             "created_at",
+            "validator_reasoning",
+            "raw_validator_completion",
         }
 
     def test_turn_id_nullable(self) -> None:

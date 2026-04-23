@@ -21,6 +21,8 @@ from chrome_and_neon.state.db import (
     open_engine,
 )
 from chrome_and_neon.state.models import (
+    NPC,
+    NPC_SLUG_RE,
     Campaign,
     MemoryRecord,
     Scene,
@@ -38,11 +40,14 @@ __all__ = [
     "close_open_scene",
     "close_open_session",
     "create_campaign",
+    "create_npc",
     "ensure_open_session_and_scene",
     "fetch_unsummarized_turns",
     "find_open_session_and_scene",
+    "get_npc_by_slug",
     "get_scene",
     "list_campaigns",
+    "list_npcs",
     "mark_turns_summarized",
     "record_memory_record",
     "record_turn",
@@ -172,12 +177,21 @@ def record_turn(
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
     finish_reason: str | None = None,
+    speaker_npc_slug: str | None = None,
+    trace_path: str | None = None,
 ) -> Turn:
     """Append one Turn to the given scene. Ordinal auto-increments within the scene.
 
     LLM metadata (model, token counts, finish_reason) comes in as flat kwargs —
     the CLI unpacks ChatResponse at the call site so `state/` stays free of
     agent/openrouter imports (CLAUDE.md invariant).
+
+    `speaker_npc_slug` (M7): None = DM narration (the pre-M7 default and still
+    the norm). A slug string = that NPC voiced this turn; the orchestrator sets
+    it when `run_npc_turn` delegates.
+
+    `trace_path` (M7.5 N): relative path from the campaign dir to this turn's
+    JSONL trace file, or None when tracing is disabled.
     """
     with SASession(engine) as db:
         max_ord = db.exec(
@@ -194,11 +208,180 @@ def record_turn(
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             finish_reason=finish_reason,
+            speaker_npc_slug=speaker_npc_slug,
+            trace_path=trace_path,
         )
         db.add(turn)
         db.commit()
         db.refresh(turn)
         return turn
+
+
+def create_npc(
+    engine: Engine,
+    *,
+    slug: str,
+    name: str,
+    role: str,
+    pronouns: str,
+    dossier_text: str,
+    personality_notes: str = "",
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+) -> NPC:
+    """Insert one NPC row. Validates `slug` against `NPC_SLUG_RE` before hitting
+    the DB — this is the only write path for NPC rows, so regex enforcement here
+    covers every caller (CLI `seed-npc`, future scripts, tests).
+
+    `pronouns` is required (no default). Dossier prose is too ambiguous to
+    reliably infer pronouns from; making it a structured field at seed time
+    closes that gap. Format: whatever the NPC actually uses ("she/her",
+    "they/them", "xe/xir", etc.) — the value is written into the NPC system
+    prompt verbatim and becomes campaign canon.
+
+    Raises `ValueError` on bad slug; re-raises SQLAlchemy's `IntegrityError` on
+    duplicate slug (unique constraint).
+    """
+    if not NPC_SLUG_RE.fullmatch(slug):
+        raise ValueError(f"create_npc: slug must match {NPC_SLUG_RE.pattern!r}; got {slug!r}")
+    if not pronouns or not pronouns.strip():
+        raise ValueError("create_npc: pronouns must be a non-empty string")
+    with SASession(engine) as db:
+        npc = NPC(
+            slug=slug,
+            name=name,
+            role=role,
+            pronouns=pronouns,
+            personality_notes=personality_notes,
+            dossier_text=dossier_text,
+            model_override=model_override,
+            temperature_override=temperature_override,
+        )
+        db.add(npc)
+        db.commit()
+        db.refresh(npc)
+        return npc
+
+
+def get_npc_by_slug(engine: Engine, slug: str) -> NPC | None:
+    """Return the NPC row with the given slug, or None if none exists.
+
+    Single-row lookup over the unique+indexed `slug` column.
+    """
+    with SASession(engine) as db:
+        return db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+
+
+def list_npcs(engine: Engine, *, include_retired: bool = False) -> list[NPC]:
+    """Return NPC rows in this campaign, ordered by slug ascending.
+
+    Used by `run_dm_turn` (to populate DMRequest.seeded_npcs) and by CLI
+    `list-npcs`. Empty list on a fresh campaign.
+
+    `include_retired` (M7.5 N+): retired NPCs (soft-deleted via
+    `retire_npc`) are excluded by default so the DM's available-NPC block
+    doesn't offer characters who are dead or out of play. CLI `list-npcs`
+    may pass True to audit the full roster.
+    """
+    with SASession(engine) as db:
+        query = select(NPC).order_by(NPC.slug)
+        if not include_retired:
+            query = query.where(NPC.retired_at.is_(None))  # type: ignore[union-attr]
+        return list(db.scalars(query))
+
+
+def update_npc(
+    engine: Engine,
+    *,
+    slug: str,
+    dossier_text: str | None = None,
+    personality_notes: str | None = None,
+    model_override: str | None = None,
+    temperature_override: float | None = None,
+    pronouns: str | None = None,
+    clear_model_override: bool = False,
+    clear_temperature_override: bool = False,
+) -> NPC:
+    """Update an existing NPC's mutable fields. Raises ValueError if
+    the slug doesn't match any row.
+
+    All fields are opt-in: pass only the ones you want changed. Passing
+    None leaves the existing value. To explicitly CLEAR an override,
+    pass `clear_model_override=True` / `clear_temperature_override=True`
+    (separate from "not provided" which is the None default).
+
+    `slug`, `name`, `role`, `created_at`, `retired_at` are intentionally
+    immutable here -- rename/retire have their own flows. This function
+    is for dossier evolution and model-routing tweaks; for identity
+    changes use retire + re-seed.
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"update_npc: no NPC with slug {slug!r}")
+        if dossier_text is not None:
+            npc.dossier_text = dossier_text
+        if personality_notes is not None:
+            npc.personality_notes = personality_notes
+        if pronouns is not None:
+            if not pronouns.strip():
+                raise ValueError("update_npc: pronouns must be a non-empty string")
+            npc.pronouns = pronouns
+        if clear_model_override:
+            npc.model_override = None
+        elif model_override is not None:
+            npc.model_override = model_override
+        if clear_temperature_override:
+            npc.temperature_override = None
+        elif temperature_override is not None:
+            npc.temperature_override = temperature_override
+        db.add(npc)
+        db.commit()
+        db.refresh(npc)
+        return npc
+
+
+def retire_npc(engine: Engine, slug: str) -> NPC:
+    """Soft-delete the NPC with the given slug. Idempotent.
+
+    Sets `retired_at = utcnow()` on the matching row. Retired NPCs are
+    excluded from `list_npcs()` by default (and therefore from
+    `DMRequest.seeded_npcs` and `query_by_subjects` in summarize_scene),
+    but their semantic-memory canon remains intact -- facts written
+    about Rex before his death stay queryable so the DM can narrate
+    references to past events.
+
+    Raises `ValueError` if no NPC with that slug exists. Re-retiring an
+    already-retired NPC is a no-op (returns the existing row).
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"retire_npc: no NPC with slug {slug!r}")
+        if npc.retired_at is None:
+            npc.retired_at = utcnow()
+            db.add(npc)
+            db.commit()
+            db.refresh(npc)
+        return npc
+
+
+def unretire_npc(engine: Engine, slug: str) -> NPC:
+    """Clear `retired_at` on an NPC row. Idempotent.
+
+    For the rare TRPG case of a retcon, clone, body-double, resurrection,
+    or mis-retirement. Raises `ValueError` if no NPC with that slug exists.
+    """
+    with SASession(engine) as db:
+        npc = db.scalars(select(NPC).where(NPC.slug == slug)).one_or_none()
+        if npc is None:
+            raise ValueError(f"unretire_npc: no NPC with slug {slug!r}")
+        if npc.retired_at is not None:
+            npc.retired_at = None
+            db.add(npc)
+            db.commit()
+            db.refresh(npc)
+        return npc
 
 
 def record_validation_attempt(
@@ -213,12 +396,23 @@ def record_validation_attempt(
     citation_page: int | None,
     citation_section: str | None,
     validator_model: str,
+    validator_reasoning: str | None = None,
+    raw_validator_completion: str | None = None,
 ) -> ValidationAttempt:
     """Insert one orphan ValidationAttempt row (turn_id=NULL).
 
     The orchestrator calls this once per validator rejection. On eventual pass
     it calls `backfill_validation_attempt_turn_ids` to set `turn_id` on all
     rows in the same sequence. On exhaustion it does not — rows stay orphaned.
+
+    `validator_reasoning` (M7.5 N): the N1 CoT reasoning field. Optional for
+    backward-compat with the MALFORMED path (parse failures produce no
+    reasoning). When the validator returned a parsed verdict, the orchestrator
+    populates this.
+
+    `raw_validator_completion` (M7.5 N): raw LLM output before parse. Captures
+    fence-wrapped / concatenated / malformed completions for post-hoc debug
+    without needing the trace file.
     """
     with SASession(engine) as db:
         attempt = ValidationAttempt(
@@ -232,6 +426,8 @@ def record_validation_attempt(
             citation_page=citation_page,
             citation_section=citation_section,
             validator_model=validator_model,
+            validator_reasoning=validator_reasoning,
+            raw_validator_completion=raw_validator_completion,
         )
         db.add(attempt)
         db.commit()

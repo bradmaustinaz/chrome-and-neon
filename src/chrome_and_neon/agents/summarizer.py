@@ -14,7 +14,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field, ValidationError
 
-from chrome_and_neon.agents.base import Agent
+from chrome_and_neon.agents.base import Agent, strip_json_fences
+from chrome_and_neon.agents.dm import NpcSummary
 from chrome_and_neon.memory.query import MemoryCitation
 from chrome_and_neon.memory.writer import NpcObservationInput, SemanticFactInput
 from chrome_and_neon.openrouter import ChatFn, ChatMessage
@@ -35,11 +36,16 @@ class TurnRecord(BaseModel):
     The summarizer doesn't need the SQLModel `Turn` type -- just the
     conversational content. Using a plain Pydantic model keeps this
     module decoupled from state/.
+
+    `speaker_npc_slug` (M7 F9): None = DM narration (pre-M7 default); a slug
+    = this turn was an NPC's dialog. The prompt renders "Turn N (NPC <slug>):"
+    when set so the summarizer attributes dialog correctly.
     """
 
     ordinal: int = Field(ge=1)
     player_input: str | None
     narration: str = Field(min_length=1)
+    speaker_npc_slug: str | None = None
 
 
 class SummarizerRequest(BaseModel):
@@ -49,6 +55,12 @@ class SummarizerRequest(BaseModel):
     session_ordinal_hint: int | None = None
     turns: list[TurnRecord] = Field(min_length=1)
     existing_fact_candidates: list[MemoryCitation] = Field(default_factory=list)
+    # M7 follow-up: pass the campaign's seeded NPCs so the summarizer emits
+    # `npc_observations.npc_id` values from this list only. Smoke test caught
+    # the summarizer inferring slugs from display names (e.g. emitting
+    # 'maya-luxembourg' for the seeded slug 'maya'). Empty list = pre-M7
+    # behavior (no constraint; unknown slugs flow through).
+    seeded_npcs: list[NpcSummary] = Field(default_factory=list)
 
     model_config = {"arbitrary_types_allowed": True}
 
@@ -73,16 +85,46 @@ SUMMARIZER_SYSTEM_PROMPT = (
     "\n"
     "2. Zero or more `semantic_facts` -- single-sentence canonical facts about\n"
     "   the world or named entities that were established this scene. These\n"
-    "   become campaign canon and the validator treats them as ground truth.\n"
-    "   Emit a semantic fact only when:\n"
-    "   - the scene established something durable (an NPC's allegiance, a\n"
-    "     place's location, a favor owed, an injury or cyberware install),\n"
-    "   - the information will matter in LATER scenes (not just this one),\n"
-    "   - you can quote a specific subject (noun phrase) for the fact.\n"
-    "   Do NOT emit semantic facts for transient events or internal monologue.\n"
+    "   become campaign canon and the validator treats them as ground truth\n"
+    "   in every future scene.\n"
+    "\n"
+    "   DEFAULT TO EMITTING ZERO. Canon is expensive: every semantic_fact\n"
+    "   you write becomes a constraint on every future scene. Most scenes\n"
+    "   should emit NO semantic_facts at all -- the episodic_summary alone\n"
+    "   captures what happened.\n"
+    "\n"
+    "   THE ENDURING-FACT TEST (apply before every emission):\n"
+    "   Ask yourself: 'Will this still be true in three months of play, in\n"
+    "   a completely different scene, without any of the current context?'\n"
+    "   Only emit the fact if the answer is an unambiguous YES.\n"
+    "\n"
+    "   PASS examples (timeless, subject-specific):\n"
+    "   - 'Maya lost her right leg in the Old Combat Zone.' (permanent injury)\n"
+    "   - 'Rex carries a Militech Arms Avenger handgun.' (owned gear)\n"
+    "   - 'The Afterlife is Maya's fixer base in Watson.' (durable place+role)\n"
+    "   - 'The Voodoo Boys operate out of Pacifica.' (faction territory)\n"
+    "   - 'Zara defected from Arasaka to the Voodoo Boys.' (career arc fact)\n"
+    "\n"
+    "   FAIL examples (scene-local; DO NOT emit as semantic_facts --\n"
+    "   they belong in `episodic_summary` instead):\n"
+    "   - 'Zara was in a safehouse in Heywood at the time of this meeting.'\n"
+    "     (scene-local location; NEXT scene they may be anywhere)\n"
+    "   - 'Maya handed the PC a dossier.' (one-scene interaction)\n"
+    "   - 'Rex nodded before speaking.' (gesture in one moment)\n"
+    "   - 'The PC was wearing their jacket.' (ephemeral detail)\n"
+    "   - 'Maya was skeptical of the PC this scene.' (mood this moment)\n"
+    "\n"
+    "   RED-FLAG PHRASES that indicate an ephemeral 'fact' (never emit one\n"
+    "   containing these): 'at the time of this', 'during this meeting',\n"
+    "   'during this scene', 'at this point', 'this moment', 'in this\n"
+    "   encounter', 'just now', 'currently was', 'this evening'. If the\n"
+    "   fact only makes sense tied to a specific occasion, it is NOT canon.\n"
     "\n"
     "   Each semantic fact has a `fact_category`, one of:\n"
     "   npc | location | faction | favor | event | item | other\n"
+    "   (`event` is reserved for events that have DURABLE consequence --\n"
+    "   'Rex lost his arm in the 4th Corp War' is an event_fact; 'Rex drew\n"
+    "   his gun this scene' is NOT.)\n"
     "\n"
     "   Supersession: if the scene ESTABLISHED A FACT THAT CONTRADICTS an\n"
     "   `existing_fact_candidate` you were shown, set `supersedes_ids` to\n"
@@ -97,6 +139,18 @@ SUMMARIZER_SYSTEM_PROMPT = (
     "   about_pc | about_world | about_self\n"
     "   Emit an observation only when a named NPC had a meaningful interaction\n"
     "   with the PC or formed an impression this scene.\n"
+    "\n"
+    "NPC-VOICED TURNS: lines prefixed with `Turn N (NPC <slug>):` are that NPC's\n"
+    "own dialog (the DM delegated the line to them). Attribute such dialog to\n"
+    "that NPC in your episodic summary, and consider it first-hand evidence\n"
+    "when emitting `npc_observations` about that slug.\n"
+    "\n"
+    "SEEDED NPCs: the user message may include a SEEDED NPCs section listing the\n"
+    "canonical slug, display name, and role of every named NPC in this campaign.\n"
+    "When emitting `npc_observations.npc_id`, you MUST use one of those slugs\n"
+    "verbatim -- do NOT invent a new slug from the display name. If a scene\n"
+    "involves a named NPC not in the SEEDED NPCs list, do not emit an\n"
+    "`npc_observation` for them (the observation will be dropped).\n"
     "\n"
     "Output JSON only, matching this schema exactly:\n"
     "\n"
@@ -159,10 +213,16 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
         # verbatim. The orchestrator validates each quoted id against the
         # candidate set before applying the supersession -- hallucinated ids
         # are silently dropped.
+        # M7 F9: label NPC-voiced turns as "Turn N (NPC <slug>):" so the
+        # summarizer attributes dialog to the right NPC.
         turn_lines = [
-            f"Turn {t.ordinal}:\n"
-            f"  Player: {t.player_input or '(scene opening -- no player input)'}\n"
-            f"  DM: {t.narration}"
+            (
+                f"Turn {t.ordinal} (NPC {t.speaker_npc_slug}):\n"
+                if t.speaker_npc_slug is not None
+                else f"Turn {t.ordinal}:\n"
+            )
+            + f"  Player: {t.player_input or '(scene opening -- no player input)'}\n"
+            + f"  DM: {t.narration}"
             for t in request.turns
         ]
         turns_block = "\n\n".join(turn_lines)
@@ -181,9 +241,23 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
             if request.session_ordinal_hint is not None
             else "(unknown)"
         )
+
+        # M7 follow-up: SEEDED NPCs block is the authoritative slug list.
+        # Omit when empty so pre-M7 callers don't get a "(none)" placeholder.
+        if request.seeded_npcs:
+            seeded_lines = [f"- {n.slug}  ({n.name}, {n.role})" for n in request.seeded_npcs]
+            seeded_section = (
+                "SEEDED NPCs (use ONLY these slugs in npc_observations.npc_id):\n"
+                + "\n".join(seeded_lines)
+                + "\n\n"
+            )
+        else:
+            seeded_section = ""
+
         user = (
             f"SCENE DESCRIPTION:\n{request.scene_description}\n\n"
             f"SESSION ORDINAL HINT: {session_hint}\n\n"
+            f"{seeded_section}"
             f"TURNS:\n{turns_block}\n\n"
             "EXISTING SEMANTIC FACTS (candidates for supersession -- "
             "reference by the `id` in brackets when emitting `supersedes_ids`):\n"
@@ -197,7 +271,7 @@ class SummarizerAgent(Agent[SummarizerRequest, SummarizerResponse]):
 
     def parse_response(self, text: str, request: SummarizerRequest) -> SummarizerResponse:
         try:
-            return SummarizerResponse.model_validate_json(text)
+            return SummarizerResponse.model_validate_json(strip_json_fences(text))
         except ValidationError as exc:
             raise SummarizerProtocolError(
                 f"Summarizer returned JSON that did not match SummarizerResponse: {exc}"

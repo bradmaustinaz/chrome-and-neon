@@ -24,7 +24,43 @@ from chrome_and_neon.openrouter import ChatFn, ChatMessage
 __all__ = [
     "Agent",
     "AgentError",
+    "strip_json_fences",
 ]
+
+
+def strip_json_fences(text: str) -> str:
+    """Extract the first JSON object/array from a model completion, ignoring
+    any surrounding prose, markdown fences, or trailing content.
+
+    Observed live failure modes this handles:
+    - Clean JSON (pass-through).
+    - Markdown fences: ``` ```json\\n{...}\\n``` ``` (Haiku).
+    - Prose commentary before/after the JSON ("The narration is...```json...").
+    - Two JSON objects concatenated, e.g. `{...fail...}{...pass...}` (Sonnet).
+
+    Uses `json.JSONDecoder.raw_decode` which parses the first complete JSON
+    value and reports where it ended -- everything after is discarded. Returns
+    the extracted JSON substring ready for `model_validate_json`, or the
+    original stripped text if no JSON-looking start brace is found (caller
+    raises a clearer downstream error).
+
+    Idempotent on clean JSON.
+    """
+    import json as _json
+
+    stripped = text.strip()
+    if not stripped:
+        return stripped
+    # Find the first `{` or `[` in the response. JSON-mode agents always
+    # return objects, but we allow arrays for robustness.
+    first = next((i for i, ch in enumerate(stripped) if ch in "{["), -1)
+    if first < 0:
+        return stripped
+    try:
+        _, end_offset = _json.JSONDecoder().raw_decode(stripped[first:])
+    except _json.JSONDecodeError:
+        return stripped
+    return stripped[first : first + end_offset]
 
 
 class AgentError(Exception):
@@ -75,6 +111,16 @@ class Agent[Req: BaseModel, Resp: BaseModel](ABC):
     @property
     def max_tokens(self) -> int | None:
         return self._max_tokens
+
+    @property
+    def response_format(self) -> dict[str, Any] | None:
+        """The chat-API response_format the agent was constructed with.
+
+        Exposed so orchestrator paths that call `chat_fn` directly (rather
+        than through `invoke()`) can forward the agent's configured JSON-mode
+        setting instead of hard-coding `response_format=None`.
+        """
+        return self._response_format
 
     @abstractmethod
     def build_messages(self, request: Req) -> list[ChatMessage]:

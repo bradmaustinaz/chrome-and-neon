@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,12 @@ from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import Turn, ValidationAttempt
 from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_scene
 
+
+def _dm_json(narration: str, delegated_lines: list[dict] | None = None) -> str:
+    """DM JSON envelope helper for scripted chat fakes (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": delegated_lines or []})
+
+
 # NOTE: `from chrome_and_neon.orchestrator import run_dm_turn as mod` returns
 # the function (not the module), because `orchestrator/__init__.py` re-exports
 # the `run_dm_turn` function under the same name and shadows the submodule at
@@ -36,6 +43,137 @@ from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_
 # module object from `sys.modules`, which the import system populated before
 # the __init__ shadowing happened.
 _run_dm_turn_module = sys.modules["chrome_and_neon.orchestrator.run_dm_turn"]
+
+
+# ---------------------------------------------------------------------------
+# _select_relevant_npcs (M7.5 N+ presence filter)
+# ---------------------------------------------------------------------------
+
+
+def test_select_relevant_npcs_returns_all_when_under_limit() -> None:
+    """No filtering when the active roster fits inside the limit."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol")
+    ]
+    result = _select_relevant_npcs(
+        roster, scene_description="empty scene.", player_input=None, limit=20
+    )
+    assert result == roster
+
+
+def test_select_relevant_npcs_none_limit_returns_all() -> None:
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol")
+    ]
+    result = _select_relevant_npcs(roster, scene_description="x", player_input=None, limit=None)
+    assert result == roster
+
+
+def test_select_relevant_npcs_name_match_wins(tmp_path: Path) -> None:
+    """When over limit, NPCs whose names appear in scene/player text rank
+    above those that don't. Tiebreaker alphabetical by slug."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol", "dave", "eve")
+    ]
+    # Only Bob and Dave show up in the scene -- they should rank first.
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Bob leans against the wall as Dave walks in.",
+        player_input=None,
+        limit=3,
+    )
+    top_slugs = [n.slug for n in result]
+    assert "bob" in top_slugs[:2]
+    assert "dave" in top_slugs[:2]
+
+
+def test_select_relevant_npcs_player_input_also_scores() -> None:
+    """Player input contributes to scoring -- asking about a specific NPC
+    should pull them into context even if the scene description didn't."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("alice", "bob", "carol", "dave", "eve")
+    ]
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="A quiet alley.",
+        player_input="Has anyone seen Carol lately?",
+        limit=2,
+    )
+    assert result[0].slug == "carol"
+
+
+def test_select_relevant_npcs_alphabetical_tiebreaker() -> None:
+    """When every NPC scores zero (no matches), alphabetical order wins."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    roster = [
+        NPC(slug=s, name=s.title(), role="fixer", pronouns="she/her", dossier_text="x")
+        for s in ("zeta", "alpha", "mike", "bravo", "omega")
+    ]
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Neon flickers on wet pavement.",
+        player_input=None,
+        limit=3,
+    )
+    assert [n.slug for n in result] == ["alpha", "bravo", "mike"]
+
+
+def test_select_relevant_npcs_slug_match_half_weight() -> None:
+    """Slug matches score positive but less than name matches."""
+    from chrome_and_neon.orchestrator.run_dm_turn import _select_relevant_npcs
+    from chrome_and_neon.state.models import NPC
+
+    # One NPC's slug appears in scene; another's name appears.
+    roster = [
+        NPC(
+            slug="alpha",
+            name="Alpha Person",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        ),
+        NPC(
+            slug="beta",
+            name="Beta Person",
+            role="fixer",
+            pronouns="he/him",
+            dossier_text="x",
+        ),
+        NPC(
+            slug="carol",
+            name="Carol",
+            role="fixer",
+            pronouns="she/her",
+            dossier_text="x",
+        ),
+    ]
+    # Name "Carol" matches (+3); slug "alpha" matches (+2); beta matches nothing (0).
+    result = _select_relevant_npcs(
+        roster,
+        scene_description="Carol walks past the alpha block.",
+        player_input=None,
+        limit=2,
+    )
+    # carol (3) should rank first, alpha (2) second.
+    assert [n.slug for n in result] == ["carol", "alpha"]
 
 
 class _ScriptedChat:
@@ -102,8 +240,8 @@ def _stub_rag_query(text: str, *, chunk_types: list[str], top_k: int) -> list[Ci
 def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The neon stutters."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_chat = _ScriptedChat([_dm_json("The neon stutters.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
         validator = ValidatorAgent(chat_fn=val_chat, model="val-model")
 
@@ -136,11 +274,13 @@ def test_run_dm_turn_pass_first_try_writes_turn_no_attempts(tmp_path: Path) -> N
 def _fail_json(category: str, reason: str, citation: Citation | None = None) -> str:
     if citation is None:
         return (
-            f'{{"verdict":{{"kind":"fail",'
+            f'{{"reasoning":"{reason}",'
+            f'"verdict":{{"kind":"fail",'
             f'"category":"{category}","reason":"{reason}","citation":null}}}}'
         )
     return (
-        f'{{"verdict":{{"kind":"fail",'
+        f'{{"reasoning":"{reason}",'
+        f'"verdict":{{"kind":"fail",'
         f'"category":"{category}","reason":"{reason}",'
         f'"citation":{citation.model_dump_json()}' + "}}}"
     )
@@ -149,11 +289,11 @@ def _fail_json(category: str, reason: str, citation: Citation | None = None) -> 
 def test_run_dm_turn_pass_after_one_retry(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["You hit for 7.", "The goon grunts."])
+        dm_chat = _ScriptedChat([_dm_json("You hit for 7."), _dm_json("The goon grunts.")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "You asserted a hit without a roll."),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="dm-model")
@@ -191,11 +331,11 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 ) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["You hit.", "The goon grunts."])
+        dm_chat = _ScriptedChat([_dm_json("You hit."), _dm_json("The goon grunts.")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("invented_outcome", "Asserted a hit."),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
@@ -233,7 +373,7 @@ def test_run_dm_turn_retry_history_contains_prior_narration_and_rejection(
 def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["a", "b", "c", "d"])
+        dm_chat = _ScriptedChat([_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")])
         val_chat = _ScriptedChat([_fail_json("meta_break", f"r{i}") for i in range(4)])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
@@ -274,13 +414,13 @@ def test_run_dm_turn_exhaustion_raises_and_orphans_attempts(tmp_path: Path) -> N
 def test_run_dm_turn_pass_after_three_retries_backfills_all(tmp_path: Path) -> None:
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["a", "b", "c", "d"])
+        dm_chat = _ScriptedChat([_dm_json("a"), _dm_json("b"), _dm_json("c"), _dm_json("d")])
         val_chat = _ScriptedChat(
             [
                 _fail_json("meta_break", "r1"),
                 _fail_json("meta_break", "r2"),
                 _fail_json("meta_break", "r3"),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
@@ -318,8 +458,11 @@ def test_run_dm_turn_dm_empty_triggers_malformed_retry(tmp_path: Path) -> None:
         # First DM call returns whitespace -> DMAgent.parse_response raises AgentError.
         # Orchestrator should record a MALFORMED attempt and retry.
         # Second DM call returns real content; validator passes.
-        dm_chat = _ScriptedChat(["   ", "The rain falls."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        # First DM call returns whitespace -> DMAgent.parse_response raises
+        # DMProtocolError (subclass of AgentError). Orchestrator records a
+        # MALFORMED attempt and retries. Second DM emits a valid JSON envelope.
+        dm_chat = _ScriptedChat(["   ", _dm_json("The rain falls.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -375,8 +518,8 @@ def test_run_dm_turn_accepts_memory_query_and_injects_context(tmp_path: Path) ->
     """When `memory_query` is supplied, the DM sees episodic+semantic in the user block."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The alley narrows."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -429,8 +572,8 @@ def test_run_dm_turn_passes_canon_context_to_validator(
     """Validator receives semantic-only canon, NOT the combined episodic+semantic."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["The alley narrows."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_chat = _ScriptedChat([_dm_json("The alley narrows.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -443,15 +586,18 @@ def test_run_dm_turn_passes_canon_context_to_validator(
         ) -> tuple[list[MemoryCitation], list[MemoryCitation]]:
             return [ep_fact], [sem_fact_a, sem_fact_b]
 
-        # Spy on ValidatorRequest construction by monkeypatching invoke.
+        # Spy on ValidatorRequest construction by monkeypatching build_messages.
+        # Post-L2 (M7.5 N) the orchestrator calls chat_fn directly rather than
+        # invoke(), but build_messages is still the single place the request
+        # passes through -- so it's the right spy point.
         captured: list[ValidatorRequest] = []
-        original_invoke = validator.invoke
+        original_build_messages = validator.build_messages
 
-        def spy_invoke(req: ValidatorRequest) -> Any:
+        def spy_build_messages(req: ValidatorRequest) -> Any:
             captured.append(req)
-            return original_invoke(req)
+            return original_build_messages(req)
 
-        monkeypatch.setattr(validator, "invoke", spy_invoke)
+        monkeypatch.setattr(validator, "build_messages", spy_build_messages)
 
         run_dm_turn(
             request=DMRequest(scene_description="Heywood alley."),
@@ -484,8 +630,8 @@ def test_run_dm_turn_calls_summarizer_when_configured(
     """When summarizer deps are present, maybe_summarize_scene is called post-pass."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["A beat."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_chat = _ScriptedChat([_dm_json("A beat.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -538,8 +684,8 @@ def test_run_dm_turn_skips_summarizer_when_not_configured(
     """Without all three summarizer deps, maybe_summarize_scene is NOT called."""
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
-        dm_chat = _ScriptedChat(["A beat."])
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        dm_chat = _ScriptedChat([_dm_json("A beat.")])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 
@@ -573,10 +719,10 @@ def test_run_dm_turn_records_turn_with_real_token_counts(tmp_path: Path) -> None
     engine, session_id, scene_id, slug = _make_engine_and_scene(tmp_path)
     try:
         dm_chat = _ScriptedChat(
-            ["A beat."],
+            [_dm_json("A beat.")],
             usage=[(100, 200, "stop")],
         )
-        val_chat = _ScriptedChat(['{"verdict":{"kind":"pass"}}'])
+        val_chat = _ScriptedChat(['{"reasoning":"ok","verdict":{"kind":"pass"}}'])
         dm_agent = DMAgent(chat_fn=dm_chat, model="m")
         validator = ValidatorAgent(chat_fn=val_chat, model="m")
 

@@ -101,6 +101,7 @@ def _seed_turn(
     narration: str,
     prompt_tokens: int = 0,
     completion_tokens: int = 0,
+    speaker_npc_slug: str | None = None,
 ) -> Turn:
     return record_turn(
         engine,
@@ -110,6 +111,7 @@ def _seed_turn(
         model="dm-model",
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        speaker_npc_slug=speaker_npc_slug,
     )
 
 
@@ -290,13 +292,16 @@ class TestCandidateSeeding:
             chat = _ScriptedChat([_happy_summary_json()])
             agent = SummarizerAgent(chat_fn=chat, model="sum-model")
 
-            real_invoke = agent.invoke
+            # Post-L3 (M7.5 N) the orchestrator calls invoke_with_messages to
+            # capture the full prompt for tracing. build_messages is the
+            # single path the SummarizerRequest passes through in both modes.
+            real_build_messages = agent.build_messages
 
-            def spy_invoke(req: SummarizerRequest) -> Any:
+            def spy_build_messages(req: SummarizerRequest) -> Any:
                 captured_request["req"] = req
-                return real_invoke(req)
+                return real_build_messages(req)
 
-            monkeypatch.setattr(agent, "invoke", spy_invoke)
+            monkeypatch.setattr(agent, "build_messages", spy_build_messages)
 
             maybe_summarize_scene(
                 engine=engine,
@@ -535,5 +540,177 @@ class TestSupersedesTranslation:
                     select(MemoryRecord).where(MemoryRecord.chroma_id == prior_id)
                 ).one()
             assert prior_row.superseded_by_id is None
+        finally:
+            engine.dispose()
+
+    def test_summarizer_receives_seeded_npc_slugs(self, tmp_path: Path) -> None:
+        """maybe_summarize_scene must pass the campaign's seeded NPC list
+        into SummarizerRequest so the summarizer doesn't hallucinate slugs."""
+        from chrome_and_neon.state.repo import create_npc
+
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            create_npc(
+                engine,
+                slug="maya",
+                name="Maya Luxembourg",
+                role="fixer",
+                pronouns="she/her",
+                dossier_text="x",
+            )
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="The alley is quiet.",
+                prompt_tokens=2500,
+                completion_tokens=2500,
+            )
+
+            chat = _ScriptedChat([_happy_summary_json(episodic="x", semantic_facts=[])])
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="A rainy alley.",
+                threshold=4000,
+            )
+
+            user_msg = chat.messages_seen[0][1].content
+            assert "SEEDED NPCs" in user_msg
+            assert "maya" in user_msg
+            assert "Maya Luxembourg" in user_msg
+        finally:
+            engine.dispose()
+
+    def test_unseeded_npc_observations_are_dropped(self, tmp_path: Path) -> None:
+        """Hallucinated npc_ids from the summarizer must be dropped, same
+        pattern as hallucinated supersedes_ids."""
+        from chrome_and_neon.state.models import MemoryRecord
+        from chrome_and_neon.state.repo import create_npc
+
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            create_npc(
+                engine,
+                slug="maya",
+                name="Maya",
+                role="fixer",
+                pronouns="she/her",
+                dossier_text="x",
+            )
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="x",
+                prompt_tokens=2500,
+                completion_tokens=2500,
+            )
+
+            # Summarizer emits one observation for seeded slug (maya) and one
+            # for a hallucinated slug (maya-luxembourg). The second must be
+            # dropped before it reaches the writer.
+            chat = _ScriptedChat(
+                [
+                    _happy_summary_json(
+                        episodic="Met Maya.",
+                        semantic_facts=[],
+                        npc_observations=[
+                            {
+                                "npc_id": "maya",
+                                "observation_text": "PC was direct.",
+                                "observation_kind": "about_pc",
+                            },
+                            {
+                                "npc_id": "maya-luxembourg",
+                                "observation_text": "PC was nervous.",
+                                "observation_kind": "about_pc",
+                            },
+                        ],
+                    )
+                ]
+            )
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="x",
+                threshold=4000,
+            )
+
+            with SASession(engine) as db:
+                npc_recs = list(
+                    db.scalars(select(MemoryRecord).where(MemoryRecord.memory_type == "npc"))
+                )
+            # Only the seeded-slug observation should survive.
+            assert len(npc_recs) == 1
+            assert npc_recs[0].npc_id == "maya"
+        finally:
+            engine.dispose()
+
+    def test_summarizer_sees_npc_speaker_attribution(self, tmp_path: Path) -> None:
+        """F10: Turn.speaker_npc_slug flows into TurnRecord.speaker_npc_slug so
+        the summarizer prompt labels NPC-voiced turns."""
+        engine, store, embedder, session_id, scene_id = _mk_campaign(tmp_path)
+        try:
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input=None,
+                narration="The alley is quiet.",
+                prompt_tokens=2000,
+                completion_tokens=2000,
+            )
+            _seed_turn(
+                engine,
+                scene_id=scene_id,
+                player_input="Maya, you got my chip?",
+                narration='"Took you long enough, choom."',
+                prompt_tokens=500,
+                completion_tokens=500,
+                speaker_npc_slug="maya",
+            )
+
+            chat = _ScriptedChat(
+                [
+                    _happy_summary_json(
+                        episodic="The PC met Maya in the alley.",
+                        semantic_facts=[],
+                        npc_observations=[],
+                    )
+                ]
+            )
+            agent = SummarizerAgent(chat_fn=chat, model="sum-model")
+
+            maybe_summarize_scene(
+                engine=engine,
+                memory_store=store,
+                embedder=embedder,
+                summarizer_agent=agent,
+                campaign_slug=SLUG,
+                session_id=session_id,
+                scene_id=scene_id,
+                scene_description="A rainy alley.",
+                threshold=4000,
+            )
+
+            # The summarizer got the prompt with NPC attribution on turn 2.
+            assert len(chat.messages_seen) == 1
+            user_msg = chat.messages_seen[0][1].content
+            assert "Turn 1:" in user_msg
+            assert "Turn 2 (NPC maya):" in user_msg
         finally:
             engine.dispose()

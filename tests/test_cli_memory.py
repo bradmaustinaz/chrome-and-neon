@@ -95,35 +95,48 @@ def _simple_chat_script(
     summarizer_json: str | None,
     dm_tokens: int,
 ):
-    """Build a fake for OpenRouterClient.chat that routes by response_format.
+    """Build a fake for OpenRouterClient.chat that routes by system prompt.
 
-    - No response_format -> DM prose (with `dm_tokens`).
-    - response_format={"type":"json_object"} -> first call is validator,
-      second call (if any) is summarizer. That matches the orchestrator's
-      call order exactly: validator is invoked inside the retry loop,
-      summarizer is invoked AFTER the pass.
+    M7 D7: DM now emits JSON too (envelope with `narration` + `delegated_lines`),
+    so the pre-M7 "no response_format = DM" router no longer disambiguates.
+    All three agents (DM, validator, summarizer) have distinctive system
+    prompts — route on that.
+
+    - "Game Master" -> DM (wrap narration in JSON envelope).
+    - "silent referee" -> validator.
+    - anything else -> summarizer.
     """
-    call_state = {"json_calls": 0}
+    import json as _json
+
+    from chrome_and_neon.openrouter import ChatMessage
+
     verdict = (
-        '{"verdict":{"kind":"pass"}}'
+        '{"reasoning":"ok","verdict":{"kind":"pass"}}'
         if validator_pass
-        else '{"verdict":{"kind":"fail","category":"meta_break","reason":"x","citation":null}}'
+        else (
+            '{"reasoning":"meta break",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"x","citation":null}}'
+        )
     )
+    dm_envelope = _json.dumps({"narration": dm_narration, "delegated_lines": []})
+    call_state = {"dm_calls": 0, "validator_calls": 0, "summarizer_calls": 0}
 
     def _fake(**kwargs: object) -> ChatResponse:
         model = str(kwargs["model"])
-        response_format = kwargs.get("response_format")
-        if response_format == {"type": "json_object"}:
-            call_state["json_calls"] += 1
-            if call_state["json_calls"] == 1:
-                # Validator
-                return _chat_response(verdict, model=model)
-            # Summarizer (2nd+ JSON call).
-            if summarizer_json is None:
-                raise AssertionError("summarizer was called but no summarizer_json provided")
-            return _chat_response(summarizer_json, model=model)
-        # DM
-        return _chat_response(dm_narration, model=model, tokens=dm_tokens)
+        messages: list[ChatMessage] = kwargs.get("messages", [])  # type: ignore[assignment]
+        system_content = next((m.content for m in messages if m.role == "system"), "")
+        if "Game Master" in system_content:
+            call_state["dm_calls"] += 1
+            return _chat_response(dm_envelope, model=model, tokens=dm_tokens)
+        if "silent referee" in system_content:
+            call_state["validator_calls"] += 1
+            return _chat_response(verdict, model=model)
+        # Summarizer.
+        call_state["summarizer_calls"] += 1
+        if summarizer_json is None:
+            raise AssertionError("summarizer was called but no summarizer_json provided")
+        return _chat_response(summarizer_json, model=model)
 
     _fake.call_state = call_state  # type: ignore[attr-defined]
     return _fake
@@ -206,10 +219,11 @@ def test_narrate_crosses_threshold_creates_memory_records(
 
     assert result.exit_code == 0, result.output
 
-    # Two JSON-mode chat calls: validator (pass) + summarizer. The semantic-
-    # candidates query inside maybe_summarize_scene is a vector lookup against
-    # the empty Chroma store, not an LLM call.
-    assert fake.call_state["json_calls"] == 2  # type: ignore[attr-defined]
+    # Validator ran once (pass) + summarizer ran once. The semantic-candidates
+    # query inside maybe_summarize_scene is a vector lookup against the empty
+    # Chroma store, not an LLM call.
+    assert fake.call_state["validator_calls"] == 1  # type: ignore[attr-defined]
+    assert fake.call_state["summarizer_calls"] == 1  # type: ignore[attr-defined]
 
     # One MemoryRecord row (the episodic scene summary) must exist.
     engine = open_engine(data_env, "neon-dreams")
@@ -295,8 +309,9 @@ def test_narrate_below_threshold_skips_summarizer(
 
     assert result.exit_code == 0, result.output
 
-    # Only the validator JSON call fired; summarizer did NOT.
-    assert fake.call_state["json_calls"] == 1  # type: ignore[attr-defined]
+    # Only the validator fired; summarizer did NOT (below threshold).
+    assert fake.call_state["validator_calls"] == 1  # type: ignore[attr-defined]
+    assert fake.call_state["summarizer_calls"] == 0  # type: ignore[attr-defined]
 
     # No memory rows.
     engine = open_engine(data_env, "neon-dreams")

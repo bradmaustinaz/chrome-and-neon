@@ -100,6 +100,19 @@ def query(
     top_k: int = 5,
     embedder: Embedder,
     store: CampaignMemoryStore,
+    observation_kind: str | None = None,
 ) -> list[MemoryCitation]:
-    """NPC observation search — filtered by npc_id."""
-    return query_npc(text, npc_id, top_k=top_k, embedder=embedder, store=store)
+    """NPC observation search — filtered by npc_id, optionally by kind.
+
+    `observation_kind` (M7 B5): passes through to `query_npc`. None = return all
+    three kinds ("about_pc" / "about_world" / "about_self"). A specific kind
+    narrows the result set to just that class of observation.
+    """
+    return query_npc(
+        text,
+        npc_id,
+        top_k=top_k,
+        embedder=embedder,
+        store=store,
+        observation_kind=observation_kind,
+    )

@@ -27,7 +27,7 @@ from chrome_and_neon.state.repo import (
     update_memory_record_superseded,
 )
 
-__all__ = ["query", "supersede_fact", "write_fact"]
+__all__ = ["query", "query_by_subjects", "supersede_fact", "write_fact"]
 
 
 def write_fact(
@@ -36,7 +36,7 @@ def write_fact(
     store: CampaignMemoryStore,
     embedder: Embedder,
     campaign_slug: str,
-    source_scene_id: int,
+    source_scene_id: int | None,
     source_turn_id: int | None,
     subject: str,
     fact_category: FactCategory,
@@ -50,6 +50,12 @@ def write_fact(
     upsert-on-same-id semantics. If the SQLite mirror already has the
     row (e.g. replay after a prior Chroma failure), we swallow
     `IntegrityError` and refresh the Chroma vector.
+
+    `source_scene_id` is optional: summarizer-emitted facts carry the
+    originating scene id, but dossier-extracted facts (M7.5) have no
+    source scene -- they predate any play. `None` is stored as the -1
+    sentinel in Chroma metadata to match the rest of this file's
+    int-in-metadata convention; readers map -1 back to None.
     """
     # Hash the fact_text so two facts about the same subject but with
     # different wording get different ids (avoids collisions when the
@@ -89,7 +95,7 @@ def write_fact(
         "campaign_slug": campaign_slug,
         "created_at_iso": created_at.isoformat(),
         "embedding_model": embedder_model_name(embedder),
-        "source_scene_id": source_scene_id,
+        "source_scene_id": source_scene_id if source_scene_id is not None else -1,
         "source_turn_id": source_turn_id if source_turn_id is not None else -1,
         "fact_category": fact_category,
         "subject": subject,
@@ -173,3 +179,70 @@ def query(
 ) -> list[MemoryCitation]:
     """Semantic fact search — superseded facts filtered out."""
     return query_semantic(text, top_k=top_k, subject=subject, embedder=embedder, store=store)
+
+
+def query_by_subjects(
+    subjects: list[str],
+    *,
+    store: CampaignMemoryStore,
+) -> list[MemoryCitation]:
+    """Metadata-only fetch: all non-superseded semantic facts whose `subject`
+    is in `subjects`.
+
+    Unlike `query(text, subject=...)` which does vector similarity over the
+    text, this is a deterministic metadata filter via Chroma's `get()`. It's
+    the right primitive for "route all facts about these named entities into
+    canon_context" — e.g. every DM turn pulls the dossier facts for every
+    seeded NPC so the DM can't invent details that contradict canon.
+
+    Empty-input fast path: empty list returns empty list (no Chroma roundtrip).
+    """
+    if not subjects:
+        return []
+    # Chroma requires $in for a multi-value metadata match.
+    where: dict[str, object] = (
+        {"subject": subjects[0]} if len(subjects) == 1 else {"subject": {"$in": list(subjects)}}
+    )
+    raw = store._semantic.get(
+        where=where,
+        include=["documents", "metadatas"],
+    )
+    ids = raw.get("ids") or []
+    docs = raw.get("documents") or []
+    metas = raw.get("metadatas") or []
+
+    citations: list[MemoryCitation] = []
+    for _id, doc, meta in zip(ids, docs, metas, strict=True):
+        meta = meta or {}
+        if str(meta.get("superseded_by_id", "")) != "":
+            continue
+        subject_val = meta.get("subject")
+        citations.append(
+            MemoryCitation(
+                text=str(doc),
+                memory_type=MemoryRecordType.SEMANTIC.value,
+                chroma_id=str(_id),
+                scene_id=_maybe_scene_id(meta.get("source_scene_id")),
+                turn_id_first=None,
+                turn_id_last=None,
+                subject=str(subject_val) if subject_val else None,
+                created_at_iso=str(meta.get("created_at_iso", "")),
+                score=1.0,  # exact metadata match, not a similarity score
+            )
+        )
+    return citations
+
+
+def _maybe_scene_id(v: object) -> int | None:
+    """Map the -1 sentinel (or missing) to None; else coerce to int."""
+    if v is None:
+        return None
+    if isinstance(v, int):
+        return None if v == -1 else v
+    if isinstance(v, str):
+        try:
+            iv = int(v)
+        except ValueError:
+            return None
+        return None if iv == -1 else iv
+    return None

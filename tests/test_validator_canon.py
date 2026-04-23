@@ -12,6 +12,7 @@ This is the plan-specified integration test for C11 + D13.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from sqlmodel import Session as SASession
@@ -26,6 +27,11 @@ from chrome_and_neon.rag.query import Citation
 from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import ValidationAttempt
 from chrome_and_neon.state.repo import create_campaign, ensure_open_session_and_scene
+
+
+def _dm_json(narration: str) -> str:
+    """DM JSON envelope helper (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": []})
 
 
 class _ScriptedChat:
@@ -76,19 +82,20 @@ def test_dm_contradicting_canon_is_rejected_with_canon_contradiction(tmp_path: P
         # DM: first attempt contradicts canon; second attempt is clean.
         dm_chat = _ScriptedChat(
             [
-                "Maya cracks her knuckles with both hands as she steps forward.",
-                "Maya's chrome arm clicks as she steps forward.",
+                _dm_json("Maya cracks her knuckles with both hands as she steps forward."),
+                _dm_json("Maya's chrome arm clicks as she steps forward."),
             ]
         )
         # Validator: first attempt -> fail (canon_contradiction). Second -> pass.
         val_chat = _ScriptedChat(
             [
                 (
-                    '{"verdict":{"kind":"fail","category":"canon_contradiction",'
+                    '{"reasoning":"DM narrates both hands; canon says left arm was lost.",'
+                    '"verdict":{"kind":"fail","category":"canon_contradiction",'
                     '"reason":"DM said Maya has both hands but canon says she lost her left arm '
                     'in the 4th Corp War.","citation":null}}'
                 ),
-                '{"verdict":{"kind":"pass"}}',
+                '{"reasoning":"ok","verdict":{"kind":"pass"}}',
             ]
         )
 

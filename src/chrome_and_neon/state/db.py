@@ -80,6 +80,84 @@ def init_db(engine: Engine) -> None:
         if "summarized_at" not in turn_columns:
             conn.execute(text("ALTER TABLE turn ADD COLUMN summarized_at DATETIME"))
 
+        # M7 A2: backfill `turn.speaker_npc_slug` on DBs created before M7. Use
+        # VARCHAR(100) to match what `create_all` emits for `str | None =
+        # Field(default=None, max_length=100)` on SQLite (confirmed by the
+        # fresh-vs-migrated column-type parity test).
+        if "speaker_npc_slug" not in turn_columns:
+            conn.execute(text("ALTER TABLE turn ADD COLUMN speaker_npc_slug VARCHAR(100)"))
+
+        # M7.5: backfill `npc.pronouns` on DBs created before the
+        # dossier-canon-drift fix. create_all won't touch an existing `npc`
+        # table. VARCHAR(40) matches create_all's emission for
+        # `str = Field(max_length=40)`. The column is NOT NULL in the model,
+        # but ALTER TABLE can only add nullable columns on SQLite without a
+        # rewrite -- we add it nullable here and let create_npc enforce the
+        # value at write time (the model validation handles fresh inserts).
+        # Existing pre-M7.5 NPC rows, if any, will read back with pronouns=None;
+        # the application layer treats those as "unknown, needs backfill".
+        npc_table_exists = bool(
+            list(
+                conn.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name='npc'")
+                )
+            )
+        )
+        if npc_table_exists:
+            npc_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(npc)"))}
+            if "pronouns" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN pronouns VARCHAR(40)"))
+            # M7.5 K+: personality_notes column added when the extractor grew
+            # its two-tier (identity canon vs personality guidance) output.
+            # Same SQLite-ALTER-adds-nullable pattern; empty string is the
+            # write-path default so there's no schema-layer NULL drift.
+            if "personality_notes" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN personality_notes VARCHAR(800)"))
+            # M7.5 N+: soft-delete column for NPCs who have died or left
+            # play. DATETIME matches what create_all emits for a
+            # `datetime | None = Field(default=None, index=True)` on SQLite.
+            if "retired_at" not in npc_columns:
+                conn.execute(text("ALTER TABLE npc ADD COLUMN retired_at DATETIME"))
+
+        # M7.5 N: tracing + validator-reasoning columns.
+        # Turn.trace_path records the per-turn JSONL trace file location.
+        # VARCHAR(500) matches what create_all emits for a
+        # `str | None = Field(default=None, max_length=500)` on SQLite.
+        if "trace_path" not in turn_columns:
+            conn.execute(text("ALTER TABLE turn ADD COLUMN trace_path VARCHAR(500)"))
+
+        # ValidationAttempt gets two debug columns: the validator's CoT
+        # reasoning field (N1 schema) and the raw LLM completion before
+        # parse. Unbounded TEXT on both -- `str | None` with no max_length
+        # maps to TEXT on SQLite via create_all, and we mirror that here.
+        va_table_exists = bool(
+            list(
+                conn.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE type='table' "
+                        "AND name='validation_attempt'"
+                    )
+                )
+            )
+        )
+        if va_table_exists:
+            va_columns = {
+                row[1] for row in conn.execute(text("PRAGMA table_info(validation_attempt)"))
+            }
+            # SQLModel.create_all emits VARCHAR (not TEXT) for an unbounded
+            # `str | None` field on SQLite. Match exactly so fresh-vs-migrated
+            # parity tests pass.
+            if "validator_reasoning" not in va_columns:
+                conn.execute(
+                    text("ALTER TABLE validation_attempt ADD COLUMN validator_reasoning VARCHAR")
+                )
+            if "raw_validator_completion" not in va_columns:
+                conn.execute(
+                    text(
+                        "ALTER TABLE validation_attempt ADD COLUMN raw_validator_completion VARCHAR"
+                    )
+                )
+
 
 def _active_pointer_path(data_dir: Path) -> Path:
     return data_dir / "campaigns" / ".active"

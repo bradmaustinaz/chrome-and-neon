@@ -17,13 +17,26 @@ max_tokens = 1024
 
 [roles.validator]
 # Determinism matters — temperature must stay low.
+# max_tokens bumped from 1024 to 2048 after brute-force iter3 surfaced
+# JSON truncation: the N1 `reasoning` field adds ~500-1000 tokens of
+# chain-of-thought to every response, and complex scenarios (full
+# checklist walk + citation fetch) were hitting the 1024 ceiling
+# mid-JSON, producing ValidatorProtocolError on otherwise-valid turns.
 model = "anthropic/claude-sonnet-4.6"
 temperature = 0.0
-max_tokens = 1024
+max_tokens = 2048
 
 [roles.summarizer]
 model = "anthropic/claude-sonnet-4.6"
 temperature = 0.3
+max_tokens = 2048
+
+[roles.dossier_extractor]
+# Runs once at seed-npc time. Deterministic canonical-fact extraction from
+# NPC dossier prose -- temperature must stay at 0 so the output is stable
+# (re-running seed-npc produces the same chroma_ids and writes are idempotent).
+model = "anthropic/claude-sonnet-4.6"
+temperature = 0.0
 max_tokens = 2048
 
 [roles.embedder]

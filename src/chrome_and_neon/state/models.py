@@ -18,7 +18,15 @@ from pydantic import ConfigDict
 from sqlalchemy import UniqueConstraint
 from sqlmodel import Field, SQLModel
 
+NPC_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+"""Slug shape for NPC rows. Enforced at repo.create_npc time, not at model
+instantiation — SQLModel table classes don't run Pydantic @field_validator at
+__init__. Keep this regex in sync with NpcObservationProposal.npc_id's pattern
+(agents/summarizer.py) so summarizer-emitted slugs can later bind to real NPC
+rows."""
+
 __all__ = [
+    "NPC",
     "Campaign",
     "MemoryRecord",
     "Scene",
@@ -104,6 +112,10 @@ class Turn(SQLModel, table=True):
     finish_reason: str | None = Field(default=None, max_length=50)
     created_at: datetime = Field(default_factory=utcnow)
     summarized_at: datetime | None = Field(default=None, index=True)
+    speaker_npc_slug: str | None = Field(default=None, index=True, max_length=100)
+    # M7.5 N: relative path (from campaign dir) to the per-turn JSONL trace
+    # file. Nullable because pre-N turns have no trace.
+    trace_path: str | None = Field(default=None, max_length=500)
 
 
 class ValidationAttempt(SQLModel, table=True):
@@ -132,6 +144,50 @@ class ValidationAttempt(SQLModel, table=True):
     citation_section: str | None = Field(default=None, max_length=200)
     validator_model: str = Field(max_length=200)
     created_at: datetime = Field(default_factory=utcnow)
+    # M7.5 N: validator's CoT reasoning (persisted alongside the verdict so
+    # drift investigation does not require re-reading the trace JSONL).
+    validator_reasoning: str | None = Field(default=None)
+    # M7.5 N: raw LLM completion BEFORE strip_json_fences + parse. Captures
+    # fence-wrapping, concatenated JSON, malformed-response cases for replay
+    # without needing the trace file.
+    raw_validator_completion: str | None = Field(default=None)
+
+
+class NPC(SQLModel, table=True):
+    """A named NPC the DM can delegate dialogue to.
+
+    Added in M7. The `slug` pattern matches `NpcObservationProposal.npc_id` so
+    summarizer-emitted observations can be bound to a real NPC row when/if the
+    player later seeds one. `model_override` / `temperature_override` let the
+    factory in `agents/npc.py` give a specific NPC a different voice than the
+    `[roles.npc]` defaults in `config/models.toml`.
+    """
+
+    __tablename__ = "npc"
+
+    id: int | None = Field(default=None, primary_key=True)
+    slug: str = Field(unique=True, index=True, max_length=100)
+    name: str = Field(max_length=200)
+    role: str = Field(max_length=100)
+    pronouns: str = Field(max_length=40)
+    # personality_notes is DM-facing tone guidance. NOT canon-enforced by
+    # the validator (that's intentional: personality fluctuates and scenes
+    # need room for characters to surprise). The DM sees these in the
+    # AVAILABLE NAMED NPCs block so it can narrate NPCs in-character.
+    # Empty string is valid when a dossier has no personality hints.
+    personality_notes: str = Field(default="", max_length=800)
+    dossier_text: str
+    model_override: str | None = Field(default=None, max_length=200)
+    temperature_override: float | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utcnow)
+    # M7.5 N+: soft-delete for NPCs who have died or left play. Set via
+    # `state.repo.retire_npc(slug)`. Retired NPCs are excluded from
+    # `list_npcs()` by default (and thus from DMRequest.seeded_npcs +
+    # summarizer seeded_slug_set), but their semantic-memory canon stays
+    # intact -- "Rex lost his arm in the 4th Corp War" is still true after
+    # Rex dies, future narration may still reference him in past tense.
+    # Use `unretire_npc(slug)` to reverse (clone, body-double, etc.).
+    retired_at: datetime | None = Field(default=None, index=True)
 
 
 class MemoryRecord(SQLModel, table=True):

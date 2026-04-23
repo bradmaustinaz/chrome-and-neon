@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -14,6 +15,12 @@ from chrome_and_neon.cli import app
 from chrome_and_neon.openrouter import ChatResponse, OpenRouterClient
 from chrome_and_neon.state.db import open_engine
 from chrome_and_neon.state.models import Turn, ValidationAttempt
+
+
+def _dm_json(narration: str) -> str:
+    """DM JSON envelope helper (M7 D7)."""
+    return json.dumps({"narration": narration, "delegated_lines": []})
+
 
 runner = CliRunner()
 
@@ -55,14 +62,30 @@ def test_narrate_exhaustion_exits_nonzero_and_writes_orphans(data_env: Path) -> 
 
     # DM + validator alternate: 4 DM calls, 4 validator rejections.
     script = [
-        "narration A",
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r1","citation":null}}',
-        "narration B",
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r2","citation":null}}',
-        "narration C",
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r3","citation":null}}',
-        "narration D",
-        '{"verdict":{"kind":"fail","category":"meta_break","reason":"r4","citation":null}}',
+        _dm_json("narration A"),
+        (
+            '{"reasoning":"meta break in narration A",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r1","citation":null}}'
+        ),
+        _dm_json("narration B"),
+        (
+            '{"reasoning":"meta break in narration B",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r2","citation":null}}'
+        ),
+        _dm_json("narration C"),
+        (
+            '{"reasoning":"meta break in narration C",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r3","citation":null}}'
+        ),
+        _dm_json("narration D"),
+        (
+            '{"reasoning":"meta break in narration D",'
+            '"verdict":{"kind":"fail","category":"meta_break",'
+            '"reason":"r4","citation":null}}'
+        ),
     ]
     fake = _chat_script(script)
 
@@ -90,8 +113,8 @@ def test_narrate_exhaustion_exits_nonzero_and_writes_orphans(data_env: Path) -> 
 def test_narrate_protocol_error_exits_nonzero(data_env: Path) -> None:
     runner.invoke(app, ["new-campaign", "Neon Dreams"])
 
-    # DM returns prose, validator returns non-JSON garbage.
-    script = ["some narration", "not json at all"]
+    # DM returns valid JSON envelope; validator returns non-JSON garbage.
+    script = [_dm_json("some narration"), "not json at all"]
     fake = _chat_script(script)
 
     with patch.object(OpenRouterClient, "chat", new=lambda self, **kw: fake(**kw)):

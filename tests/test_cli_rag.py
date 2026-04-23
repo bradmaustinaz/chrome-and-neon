@@ -130,9 +130,7 @@ class TestIngestCli:
         pdf.write_bytes(b"unchanged content")
         runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
 
-        r2 = runner.invoke(
-            app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"]
-        )
+        r2 = runner.invoke(app, ["ingest", str(pdf), "--book", "Core", "--type", "rules"])
         assert r2.exit_code == 0, r2.output
         assert "already ingested" in r2.output.lower()
 

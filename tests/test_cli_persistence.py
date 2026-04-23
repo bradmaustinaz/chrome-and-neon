@@ -86,23 +86,30 @@ def test_list_campaigns_shows_each_with_active_marker(data_env: Path) -> None:
 def _fake_chat(**kwargs: object) -> ChatResponse:
     """Stand-in for OpenRouterClient.chat.
 
-    Returns DM prose by default; returns a pass-verdict JSON when the caller
-    sets response_format (i.e. the validator).
+    Routes by the system prompt so DM / validator / summarizer can all use
+    JSON mode without colliding (M7 D7 — DM moved to JSON envelope output).
     """
-    rf = kwargs.get("response_format")
-    if rf == {"type": "json_object"}:
+    from chrome_and_neon.openrouter import ChatMessage
+
+    messages: list[ChatMessage] = kwargs.get("messages", [])  # type: ignore[assignment]
+    system_content = next((m.content for m in messages if m.role == "system"), "")
+    if "Game Master" in system_content:
         return ChatResponse(
-            content='{"verdict":{"kind":"pass"}}',
+            content=(
+                '{"narration":"The neon stutters. You smell ozone and coolant.",'
+                '"delegated_lines":[]}'
+            ),
             model=str(kwargs["model"]),
-            prompt_tokens=5,
-            completion_tokens=3,
+            prompt_tokens=42,
+            completion_tokens=17,
             finish_reason="stop",
         )
+    # Validator path (the only other JSON-mode caller in this test fixture).
     return ChatResponse(
-        content="The neon stutters. You smell ozone and coolant.",
+        content='{"reasoning":"ok","verdict":{"kind":"pass"}}',
         model=str(kwargs["model"]),
-        prompt_tokens=42,
-        completion_tokens=17,
+        prompt_tokens=5,
+        completion_tokens=3,
         finish_reason="stop",
     )
 
