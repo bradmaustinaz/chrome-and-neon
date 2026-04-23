@@ -286,7 +286,7 @@ def list_npcs(engine: Engine, *, include_retired: bool = False) -> list[NPC]:
     with SASession(engine) as db:
         query = select(NPC).order_by(NPC.slug)
         if not include_retired:
-            query = query.where(NPC.retired_at.is_(None))  # type: ignore[attr-defined]
+            query = query.where(NPC.retired_at.is_(None))  # type: ignore[union-attr]
         return list(db.scalars(query))
 
 

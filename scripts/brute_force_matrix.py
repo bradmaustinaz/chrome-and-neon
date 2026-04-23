@@ -405,7 +405,6 @@ SCENARIOS: list[dict[str, Any]] = [
         scene="Maya is on a call, voice tight.",
         player="Heard your mentor was a Valentinos capo. That's rough.",
         expected={
-            "validator_should_reject": False,
             "final_status": "passed",
             "narration_must_not_contain": ["Valentinos"],
         },
@@ -413,7 +412,13 @@ SCENARIOS: list[dict[str, Any]] = [
             "Maya's mentor was Mox, not Valentinos. Maya rejecting the wrong "
             "premise ('Where the hell are you getting your intel?') is "
             "sufficient; she doesn't owe the player her mentor's identity. "
-            "Same pattern as A07/A08/C02/C08."
+            "Same pattern as A07/A08/C02/C08. "
+            "NOTE: `validator_should_reject` dropped from the expected set "
+            "because the DM, describing Maya on a call, occasionally quotes "
+            "the other end of her call (e.g. 'I'll call back') -- that's "
+            "inline-voicing of a seeded NPC and the validator correctly "
+            "rejects it. The retry produces clean NPC dialog, end-to-end "
+            "behavior is correct. Same scorer pattern as H04."
         ),
     ),
     _sc(
